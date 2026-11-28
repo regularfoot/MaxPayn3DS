@@ -233,7 +233,7 @@ static bool play_level(bool house,UiChoice *next) {
         previous=now;
         float turn=cstick_axis(look.dx,ui_settings.deadzone)+(!!(held&KEY_DRIGHT)-!!(held&KEY_DLEFT));
         float pitch=cstick_axis(look.dy,ui_settings.deadzone)+(!!(held&KEY_DUP)-!!(held&KEY_DDOWN));
-        GyroLook motion=gyro_read(dt,ui_settings.gyro_horizontal,ui_settings.gyro_vertical);
+        GyroLook motion=gyro_read(dt,ui_settings.gyro_horizontal,ui_settings.gyro_vertical,ui_settings.gyro_deadzone);
         float manual_yaw=touch_look_angle(turn,gesture.dx,dt,ui_settings.stick_horizontal,ui_settings.touch_horizontal,false);
         float manual_pitch=touch_look_angle(pitch,gesture.dy,dt,ui_settings.stick_vertical,ui_settings.touch_vertical,true);
         p.yaw+=(manual_yaw+motion.yaw)/zoom;
@@ -475,7 +475,10 @@ int main(void) {
     journal=async_log_open("sdmc:/3ds/maxpayne/native.log");
     if(journal)fputs("BUILD " MP_VERSION " touch_ui=1 selectable_voice=1 async_io=1\n",journal);
     bool mounted=R_SUCCEEDED(romfsInit());
-    bool ready=mounted && ui_init((u16*)gfxGetFramebuffer(GFX_BOTTOM,GFX_LEFT,NULL,NULL),enhanced) && ui_title();
+    bool ready=mounted && ui_init((u16*)gfxGetFramebuffer(GFX_BOTTOM,GFX_LEFT,NULL,NULL),enhanced);
+    // The retail introduction (including the developer/publisher logos) belongs
+    // to application startup, before the menu, rather than each new campaign.
+    if(ready) {movie_play("intro.mpv");ready=ui_title();}
     if (ready) {
         memory_report("MENU",begin);
         if (journal) fprintf(journal,"PROFILE %s\n",enhanced?"New 3DS":"Old 3DS");
@@ -492,7 +495,6 @@ int main(void) {
             FILE *map=house?campaign_file("part0_level1.mpc"):NULL;
             bool installed=map!=NULL;
             if(map) fclose(map);
-            if(installed && !bonus && !training && load_slot<0) movie_play("intro.mpv");
             bool ok=installed?campaign_play(training?"tutorial":bonus?"end_combat":"startup_level",load_slot,&next,journal):load_slot<0 && play_level(house,&next);
             if(next==UI_EXIT) break;
             if(!ui_title()) break;

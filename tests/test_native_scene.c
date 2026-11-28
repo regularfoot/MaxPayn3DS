@@ -6,6 +6,21 @@
 #include <stdio.h>
 #include <string.h>
 
+static bool skip_source(unsigned face,void *context){return face!=*(unsigned*)context;}
+static void test_emitter_collision(void){
+    // Rejecting a source mesh must not shorten the ray or hide another wall
+    // immediately behind it. Ordinary bullets must still hit the source.
+    const Triangle faces[]={
+        {{-1,-1,.1f},{1,-1,.1f},{0,1,.1f},0},
+        {{-1,-1,.101f},{1,-1,.101f},{0,1,.101f},0}
+    };
+    assert(scene_open(faces,2));Hit hit;unsigned source=0;
+    assert(scene_trace_mask((Point){0},(Point){0,0,1},1,SCENE_SHOT,&hit));
+    assert(hit.face==0 && fabsf(hit.distance-.1f)<.00001f);
+    assert(scene_trace_filtered((Point){0},(Point){0,0,1},1,SCENE_SHOT,&hit,skip_source,&source));
+    assert(hit.face==1 && fabsf(hit.distance-.101f)<.00001f);
+    scene_close();
+}
 static void test_pause_camera(void){
     assert(scene_open(NULL,0));
     for(unsigned crouch=0;crouch<2;crouch++){
@@ -345,6 +360,7 @@ static void test_wall_seam(void){
 }
 
 int main(void) {
+    test_emitter_collision();
     test_wall_seam();
     test_portal_departure();
     test_shoulder_door();

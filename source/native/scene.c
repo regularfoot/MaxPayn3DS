@@ -105,7 +105,8 @@ bool scene_triangle(const Triangle *t,Point start,Point dir,float *nearest,Point
     if (distance<.001f || distance>*nearest) return false;
     *nearest=distance;*normal=cross(ab,ac);return true;
 }
-bool scene_trace_mask(Point start,Point dir,float length,unsigned mask,Hit *hit) {
+bool scene_trace_filtered(Point start,Point dir,float length,unsigned mask,Hit *hit,
+                          bool (*accept)(unsigned face,void *context),void *context) {
     Point end=add(start,dir,length),lo=low(start,end),hi=high(start,end),normal={0};
     float nearest=length;
     bool found=false;unsigned face=0;
@@ -117,7 +118,10 @@ bool scene_trace_mask(Point start,Point dir,float length,unsigned mask,Hit *hit)
         for (unsigned j=i*BLOCK_SIZE;j<limit;j++) {
             if(masks && !(masks[j]&mask))continue;
             const Triangle *t=triangles+j;
-            if(scene_triangle(t,start,dir,&nearest,&normal)){found=true;face=j;}
+            float distance=nearest;Point candidate;
+            if(scene_triangle(t,start,dir,&distance,&candidate) && (!accept || accept(j,context))){
+                nearest=distance;normal=candidate;found=true;face=j;
+            }
         }
     }
     if (found) {
@@ -126,6 +130,9 @@ bool scene_trace_mask(Point start,Point dir,float length,unsigned mask,Hit *hit)
         *hit=(Hit){add(start,dir,nearest),normal,nearest,face};
     }
     return found;
+}
+bool scene_trace_mask(Point start,Point dir,float length,unsigned mask,Hit *hit) {
+    return scene_trace_filtered(start,dir,length,mask,hit,NULL,NULL);
 }
 bool scene_trace(Point start,Point dir,float length,Hit *hit) {return scene_trace_mask(start,dir,length,SCENE_BODY,hit);}
 bool scene_toggle_crouch(Player *p){

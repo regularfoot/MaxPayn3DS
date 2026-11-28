@@ -129,6 +129,9 @@ def verify(source, assets, jobs):
         subprocess.run([runner,assets,'p1_l2-3',folder/'p1_l2-3.route','--scripted-combat'],
                        check=True,capture_output=True,timeout=120)
         print('The wounded junkie waits for his scripted opponent and retargets after the opponent dies')
+        subprocess.run([runner,assets,'p1_l3b-1',folder/'p1_l3b-1.route','--ambush'],
+                       check=True,capture_output=True,timeout=120)
+        print('The tenement ambush waits for its alert trigger before arming the pair')
     print(f'{len(stages)} campaign transitions verified')
 
 

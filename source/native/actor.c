@@ -193,26 +193,30 @@ static bool read_actor(FILE *f,Rig *r,bool enemy) {
     if (enemy && (r->mesh.bones!=max_rig.mesh.bones || memcmp(mask,upper,r->mesh.bones))) return false;
     if (!enemy) memcpy(upper,mask,r->mesh.bones);
     for (unsigned i=0;i<r->mesh.textures;i++) {
-        if (enemy && r->part[i] && !memcmp(r->mesh.tag,"MAX4",4)) {
+        const C3D_Tex *candidate=NULL;
+        if (enemy && r->part[i]) {
             // Match the same material within the shared pistol or shotgun.
             unsigned source=0;
             while (source<max_rig.texture_count && max_rig.part[source]!=r->part[i]) source++;
             unsigned first=i;
             while (first && r->part[first-1]==r->part[i]) first--;
             source+=i-first;
-            if (source>=max_rig.texture_count || max_rig.part[source]!=r->part[i]) return false;
-            r->textures[i]=max_rig.textures[source];
-        } else {
-            if (i!=r->owned_textures || !native_texture_read(f,&r->textures[i])) return false;
-            r->owned_textures++;
+            if(source<max_rig.texture_count && max_rig.part[source]==r->part[i])candidate=max_rig.textures+source;
+            if(!memcmp(r->mesh.tag,"MAX4",4)){
+                if(!candidate)return false;
+                r->textures[i]=*candidate;r->texture_count++;continue;
+            }
         }
+        bool shared;
+        if(!native_texture_read_or_share(f,r->textures+i,candidate,&shared))return false;
+        if(!shared)r->owned_textures|=1u<<i;
         r->texture_count++;
     }
     r->skin=malloc(r->mesh.points*sizeof(*r->skin));
     r->posed=malloc(r->mesh.points*sizeof(*r->posed));
     r->corners=malloc(r->mesh.corners*sizeof(*r->corners));
 
-    r->indices=linearAlloc(r->mesh.indices*sizeof(*r->indices));
+    r->indices=native_asset_alloc(r->mesh.indices*sizeof(*r->indices));
     if (!r->skin || !r->posed || !r->corners || !r->indices) return false;
     if (fread(r->skin,sizeof(*r->skin),r->mesh.points,f)!=r->mesh.points ||
         fread(r->corners,sizeof(*r->corners),r->mesh.corners,f)!=r->mesh.corners) return false;
@@ -242,7 +246,7 @@ static bool prepare_buffers(Rig *r,unsigned count) {
     if (count>ENEMY_SLOTS) return false;
     for (unsigned slot=0;slot<count;slot++) {
         if (r->buffer[slot]) continue;
-        DrawVertex *v=linearAlloc(r->mesh.corners*sizeof(*v));
+        DrawVertex *v=native_asset_alloc(r->mesh.corners*sizeof(*v));
         if (!v) return false;
         for (unsigned i=0;i<r->mesh.corners;i++) {
             v[i].u=r->corners[i].u;
@@ -258,7 +262,7 @@ static bool prepare_buffers(Rig *r,unsigned count) {
 
 static void close_rig(Rig *r) {
     for(unsigned i=0;i<2;i++)if(r->face_mask&(1u<<i))C3D_TexDelete(r->faces+i);
-    for (unsigned i=0;i<r->owned_textures;i++) C3D_TexDelete(&r->textures[i]);
+    for (unsigned i=0;i<r->texture_count;i++) if(r->owned_textures&(1u<<i)) C3D_TexDelete(&r->textures[i]);
     for (unsigned i=0;i<ENEMY_SLOTS;i++) if (r->buffer[i]) linearFree(r->buffer[i]);
     if (r->indices) linearFree(r->indices);
     free(r->skin);free(r->posed);free(r->normal);free(r->colors);free(r->corners);
@@ -406,7 +410,7 @@ bool actor_cast(unsigned count,const char *const *names,const unsigned *entities
                 if(!waited){if(C3D_FrameBegin(0))C3D_FrameEnd(0);waited=true;}
                 linearFree(instance->vertices);
             }
-            instance->capacity=0;instance->vertices=linearAlloc(r->mesh.corners*sizeof(DrawVertex));
+            instance->capacity=0;instance->vertices=native_asset_alloc(r->mesh.corners*sizeof(DrawVertex));
             if(!instance->vertices)return false;
             instance->capacity=r->mesh.corners;
             BufInfo_Init(&instance->binding);

@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 from PIL import Image
-from dade.maxpayne.model import read_model
+from kf2_model import read_model
 from max_payne_sdk.max_kf2 import MaxKF2Reader
 from max_payne_sdk.max_type import parseType
 from native_texture import TEXEL_BYTES

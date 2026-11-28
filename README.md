@@ -1,8 +1,8 @@
-# ReMaxPayne-3ds
+# MaxPayn3DS
 
-![Max Payne fires two Berettas during a shoot-dodge on the upper screen of a Nintendo 3DS, with the port's touch-screen HUD below.](docs/remaxpayne-3ds-poster.png)
+![Max Payne fires two Berettas during a shoot-dodge on the upper screen of a Nintendo 3DS, with the port's touch-screen HUD below.](docs/maxpayn3ds-poster.png)
 
-**ReMaxPayne-3ds** is a fan-made native Max Payne port that works on both **Old 3DS and New 3DS** through the Homebrew Launcher. Version **0.2.1** is an early-access source release for testing on real hardware. See the [changelog](CHANGELOG.md) for antialiased interface text, HUD refinements, selectable voice audio, graphics fixes, and gameplay improvements.
+**MaxPayn3DS** is a fan-made native Max Payne port for **Old 3DS and New 3DS**, playable through the Homebrew Launcher. Version **0.2.3** restores the opening movies and the quicksave row in the pause menu. It also corrects the prologue gunman’s entrance, the timing of the Chapter 6 ambush, extinguisher foam and weapon models. Gyro aiming now supports calibration and an adjustable dead zone. [Full changelog](CHANGELOG.md)
 
 This project is intended for personal use with data from your own copy of Max Payne for Xbox. Build locally from your supported PAL or NTSC disc image. Keep the resulting game data and 3DSX for your own use.
 
@@ -12,7 +12,7 @@ The upper screen shows the third-person campaign, with optional stereoscopic 3D 
 
 On **Old 3DS**, aim with the D-Pad or drag the stylus across the touch screen. Tap the Bullet Time meter to activate slow motion. On **New 3DS**, the C-Stick adds camera control and **ZL** toggles Bullet Time. The D-Pad and stylus also work on New 3DS.
 
-From the main menu, choose **New Game** to start the campaign or **Tutorial** to try the controls. The campaign supports autosaves and manual save slots. In the pause menu, **X** quicksaves and **Y** quickloads.
+From the main menu, choose **New Game** to start the campaign or **Tutorial** to try the controls. The campaign supports autosaves and manual save slots. At the top of the pause menu, tap **Quicksave** or press **X** to write the quicksave slot. Tap **Quickload** or press **Y** to load it. You can also select either command with the D-Pad and **A**.
 
 ### Graphics and aiming settings
 
@@ -23,7 +23,9 @@ Open **Options → Graphics** to select environment and sky texture limits indep
 | Environment | 128 | Auto (512), 128, 256, 512 |
 | Sky | Auto (128), 128, 256 | Auto (512), 128, 256, 512, 1024 |
 
-Under **Options → Aim**, stick and touch aiming have separate horizontal and vertical sensitivity from **25% to 250%**, in steps of 5%. Gyroscope sensitivity remains independently adjustable on each axis from **25% to 200%**. Hold left or right to adjust repeatedly, use the touch-screen minus and plus buttons, or drag the slider. Existing sensitivity settings migrate when the updated configuration is first loaded.
+Old 3DS uses a bounded animation read-ahead cache to reduce SD access during combat. It is sized after stage loading, leaves memory available for other assets, and can be discarded when textures or geometry need the space. New 3DS keeps its previous cache policy. This changes animation streaming without lowering texture quality or reducing enemy updates.
+
+Under **Options → Aim**, stick and touch aiming have separate horizontal and vertical sensitivity from **25% to 250%**, in steps of 5%. Gyroscope sensitivity remains independently adjustable on each axis from **25% to 200%**. **Options → Gyroscope → Dead Zone** adjusts drift suppression from **0 to 5 degrees/second**, in **0.5-degree** steps; the default is **1.5 degrees/second**. The dead zone is applied before sensitivity, so increasing sensitivity does not amplify motion below the threshold. If the camera drifts steadily with gyro aiming active, select **Calibrate Gyroscope**, place the console on a steady surface and leave it still until the check finishes (about three seconds). The saved calibration compensates sensor bias on all three axes; movement during the sample is rejected. Hold left or right to adjust repeatedly, use the touch-screen minus and plus buttons, or drag the slider. Existing sensitivity settings migrate when the updated configuration is first loaded.
 
 ### Touch menus and voice audio
 
@@ -88,7 +90,9 @@ python3 scripts/pack_ui.py game build/native-assets
 make native-full
 ```
 
-Existing campaign data can be reused. Adding a second voice language also requires the optional conversion below.
+When updating from 0.2.2 or earlier, regenerate the model data to get the weapon and pickup fixes. Run `python3 scripts/pack_native.py game build/native-assets` and `make campaign-assets` before `make native-full`. If your build uses two voice languages, pass the same voice-disc options described below. Existing save slots and settings are compatible.
+
+Adding a second voice language also requires the optional conversion below.
 
 ### Optional second voice language
 
@@ -111,7 +115,7 @@ The release includes fixes for the reported transparency and flicker regressions
 
 The preceding combined gameplay fixes passed host checks, scripted progression through all 67 campaign transitions on PAL and NTSC data, and targeted Old/New profiles in Azahar. The new touch interface passed native hit-area, page navigation, settings migration, and fixed weapon-icon checks. Old 3DS emulator testing covered touch settings and loading a campaign save into the new HUD. Selectable voice audio has separate conversion and runtime checks.
 
-Version 0.2.1 remains an early-access test build. Physical-console testing of the complete new release is still needed. Some hardware-specific graphical artifacts and Xbox cutscene letterboxing remain under investigation; further real-hardware reports are welcome.
+The extinguisher effect and restored startup movies in 0.2.3 were confirmed on a physical 3DS. The quicksave row was tested with simulated touch and button input in both interface languages. This is an early-access release. Reports of remaining graphical artifacts and Xbox cutscene letterboxing are welcome.
 
 ## Credits
 

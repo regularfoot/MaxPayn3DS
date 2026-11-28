@@ -1,6 +1,8 @@
 // Run from a directory containing romfs:/ with lower.ui, menu.ui and weapons.ui from a personal game build.
 #include <assert.h>
 #include <stddef.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "../source/native/ui.c"
 static unsigned step,steps;
 static uint32_t inputs[64],flips;
@@ -22,6 +24,11 @@ uint32_t hidKeysHeld(void){return hidKeysDown();}
 void hidTouchRead(touchPosition *p){*p=taps[step-1];}
 u64 svcGetSystemTick(void){return SYSCLOCK_ARM11*(u64)(step+1)/60;}
 unsigned pose_bank_count(void){return 0;}
+static int16_t applied_bias[3];
+void gyro_set_bias(const int16_t bias[3]){memcpy(applied_bias,bias,sizeof applied_bias);}
+void gyro_prepare(bool enabled){(void)enabled;}
+bool gyro_calibration_begin(void){return false;}
+GyroCalibration gyro_calibration_tick(float dt,int16_t bias[3]){(void)dt;(void)bias;return GYRO_CALIBRATION_UNAVAILABLE;}
 bool movie_play(const char *p){(void)p;return true;}
 void bank_tick(void){}
 unsigned bank_voice_languages(void){return 3;}
@@ -32,6 +39,40 @@ enum GameMode selected_mode;
 
 
 static void tap(unsigned x,unsigned y){inputs[steps]=KEY_TOUCH;taps[steps++]=(touchPosition){x,y};inputs[steps++]=0;}
+static UiChoice pause_input(uint32_t key,int x,bool can_save){
+    step=steps=0;
+    if(key==KEY_TOUCH)tap(x,20);
+    else inputs[steps++]=key;
+    inputs[steps++]=KEY_START; // Resume if the shortcut is disabled.
+    ui_save_slot=0;
+    return menu_loop(true,can_save,NULL,NULL);
+}
+static void quicksave_checks(void){
+    char scratch[48];
+    snprintf(scratch,sizeof scratch,"quickslot-%ld",(long)getpid());
+    assert(!mkdir(scratch,0700) && !chdir(scratch));
+    assert(!mkdir("sdmc:",0700) && !mkdir("sdmc:/3ds",0700) && !mkdir("sdmc:/3ds/maxpayne",0700));
+    for(int row=ROOT_QUICKSAVE;row<=ROOT_QUICKLOAD;row++){
+        TouchRect r=entry_rect(ROOT,row,true);
+        assert(text_width(root[row].name,14)<=r.w-18 && !entry_rect(ROOT,row,false).w);
+    }
+    assert(pause_input(KEY_Y,0,true)==UI_RESUME);
+    assert(pause_input(KEY_TOUCH,235,true)==UI_RESUME);
+    assert(pause_input(KEY_X,0,false)==UI_RESUME);
+    assert(pause_input(KEY_TOUCH,140,false)==UI_RESUME);
+    assert(pause_input(KEY_X,0,true)==UI_SAVE && ui_save_slot==1);
+    assert(pause_input(KEY_TOUCH,140,true)==UI_SAVE && ui_save_slot==1);
+    assert(save_write(ui_save_slot,"tutorial","entry",1,"test",4));
+    assert(pause_input(KEY_Y,0,false)==UI_LOAD && ui_save_slot==1);
+    assert(pause_input(KEY_TOUCH,235,true)==UI_LOAD && ui_save_slot==1);
+    step=steps=0;
+    inputs[steps++]=KEY_DUP;inputs[steps++]=0;
+    inputs[steps++]=KEY_DRIGHT;inputs[steps++]=KEY_A;
+    assert(menu_loop(true,true,NULL,NULL)==UI_LOAD && ui_save_slot==1);
+    assert(!remove("sdmc:/3ds/maxpayne/save01a.dat"));
+    assert(!rmdir("sdmc:/3ds/maxpayne") && !rmdir("sdmc:/3ds") && !rmdir("sdmc:"));
+    assert(!chdir("..") && !rmdir(scratch));
+}
 static void navigation_checks(void){
     memset(slot_valid,0,sizeof slot_valid);slot_valid[0]=true;
     any_save=allow_save=cleared=true;modes=15;
@@ -82,7 +123,7 @@ static void navigation_checks(void){
     assert(menu_repeat(&repeat,0,KEY_DRIGHT,2,true,false)==KEY_DRIGHT);
     // Every available entry remains reachable, including incomplete grid rows.
     for(unsigned i=0;i<=SAVE_BONUS;i++)slot_valid[i]=true;
-    for(unsigned paused=0;paused<2;paused++)for(enum Page page=ROOT;page<=GRAPHICS;page++){
+    for(unsigned paused=0;paused<2;paused++)for(enum Page page=ROOT;page<=GYRO_SENSITIVITY;page++){
         if(!menu_entries(page))continue;
         bool reached[64]={0};int queue[64],head=0,tail=0;
         int first=menu_first(page,paused);reached[first]=true;queue[tail++]=first;
@@ -128,7 +169,13 @@ int main(void){
     tap(260,20); // Back -> Options.
     tap(240,65); // Gyroscope.
     tap(260,60); // Enable gyro.
-    tap(280,112); // Increase gyro X.
+    tap(100,100); // Gyro sensitivity submenu.
+    tap(280,105); // Increase gyro X.
+    tap(260,20); // Back -> Gyroscope.
+    tap(280,170); // Increase gyro dead zone.
+    tap(256,170); // Drag to maximum.
+    tap(64,170); // Drag to zero (the sensitivity slider starts at 25 instead).
+    tap(280,170); // One half-degree step from zero.
     tap(260,20); // Back -> Options.
     tap(50,120); // Graphics.
     tap(270,160); // Old 3DS sky: Auto -> 128.
@@ -146,12 +193,12 @@ int main(void){
     assert(menu_loop(false,false,NULL,NULL)==UI_EXIT);
     assert(ui_settings.stick_horizontal==250);
     assert(ui_settings.stick_vertical==100);
-    assert(ui_settings.gyro==1);
+    assert(ui_settings.gyro==1 && ui_settings.gyro_deadzone==1);
     assert(ui_settings.gyro_horizontal==105 && ui_settings.gyro_vertical==100);
     assert(ui_texture_limit(true)==256 && ui_texture_limit(false)==128);
     assert(ui_settings.autoaim && ui_settings.autoswitch);
     assert(ui_settings.voice!=initial_voice);
-    for(enum Page p=ROOT;p<=GRAPHICS;p++){
+    for(enum Page p=ROOT;p<=GYRO_SENSITIVITY;p++){
         for(unsigned paused=0;paused<2;paused++)for(int i=0;i<menu_rows(p);i++){
             TouchRect a=entry_rect(p,i,paused);if(!a.w)continue;
             assert(a.x>=0 && a.y>=0 && a.x+a.w<=320 && a.y+a.h<=240);
@@ -162,15 +209,43 @@ int main(void){
             }
         }
     }
+    // Updating the closed weapon tile must never paint outside its touch bounds.
+    uint16_t outside[320*240];TouchRect weapon_rect=touch_rects[TOUCH_WEAPON];
+    for(int gun=0;gun<TOUCH_WEAPON_COUNT;gun++){
+        ui_hud("Chapter 5","Find the exit.","Weapon",76,3,0,7,80,false,0,true,0,0,false);
+        memcpy(outside,screen,sizeof outside);ui_weapon_palette(0x7fff,0x7fff,gun);
+        for(int x=0;x<320;x++)for(int y=0;y<240;y++)if(!inside(weapon_rect,x,y))
+            assert(screen[x*240+239-y]==outside[x*240+239-y]);
+    }
     // Reload/empty status never changes the actual icon pixels or its position.
-    uint16_t normal[76*26];
+    uint16_t normal[76*21];
     for(unsigned variant=0;variant<3;variant++){
         ui_hud("Chapter 5","Find a way out of the hotel. Reach the street through the courtyard.","Pump Shotgun",76,3,0,variant?0:5,26,variant==1,0,true,0,0,false);
         ui_weapon_palette(0x7fff,0x7fff,3);
-        unsigned i=0;for(int y=5;y<30;y++)for(int x=174;x<250;x++,i++){
+        unsigned i=0;for(int y=9;y<30;y++)for(int x=174;x<250;x++,i++){
             if(!variant)normal[i]=screen[x*240+239-y];else assert(normal[i]==screen[x*240+239-y]);
         }
     }
+    // New and both older MPS2 sizes preserve existing controls and voice.
+    UiSettings original=ui_settings;
+    const size_t sizes[]={offsetof(UiSettings,voice),offsetof(UiSettings,gyro_deadzone),offsetof(UiSettings,gyro_bias),sizeof(UiSettings)};
+    for(unsigned version=0;version<4;version++){
+        UiSettings saved=original;saved.gyro_deadzone=8;saved.gyro_bias[0]=1500;saved.gyro_bias[1]=-2500;
+        FILE *f=fopen("ui-settings-roundtrip.tmp","wb");assert(f);
+        assert(fwrite("MPS2",1,4,f)==4 && fwrite(&saved,1,sizes[version],f)==sizes[version]);fclose(f);
+        ui_settings=original;ui_settings.gyro_deadzone=GYRO_DEADZONE_DEFAULT;
+        assert(read_current_settings("ui-settings-roundtrip.tmp"));
+        assert(ui_settings.gyro_deadzone==(version>=2?8:GYRO_DEADZONE_DEFAULT));
+        assert(ui_settings.stick_horizontal==original.stick_horizontal && ui_settings.voice==original.voice);
+        assert(ui_settings.gyro_bias[0]==(version==3?1500:0) && applied_bias[1]==(version==3?-2500:0));
+        remove("ui-settings-roundtrip.tmp");
+    }
+    ui_settings=original;
+    ui_settings.gyro_deadzone=0;assert(!change(GYRO_DEADZONE,-1));
+    assert(change(GYRO_DEADZONE,1) && ui_settings.gyro_deadzone==1);
+    ui_settings.gyro_deadzone=GYRO_DEADZONE_MAX;assert(!change(GYRO_DEADZONE,1));
+    assert(change(GYRO_DEADZONE,-1) && ui_settings.gyro_deadzone==GYRO_DEADZONE_MAX-1);
+    ui_settings=original;
     unsigned preferred=ui_settings.voice;
     UiSettings old=ui_settings;old.stick_horizontal=175;
     FILE *migration=fopen("ui-settings-migration.tmp","wb");assert(migration);
@@ -181,6 +256,7 @@ int main(void){
     assert(ui_settings.stick_horizontal==175 && ui_settings.voice==preferred);
     assert(change(VOICE,1) && ui_settings.voice!=preferred);
     navigation_checks();
+    quicksave_checks();
     step=steps=0;memset(inputs,0,sizeof inputs);full_training=false;
     inputs[steps++]=KEY_CPAD_DOWN;inputs[steps++]=0;inputs[steps++]=KEY_A;
     assert(menu_loop(false,false,NULL,NULL)==UI_TUTORIAL);

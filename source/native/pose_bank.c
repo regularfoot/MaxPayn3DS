@@ -79,15 +79,70 @@ unsigned pose_clip_id(unsigned handle){
     return bindings && n<action_count*skin_count?bindings[n]:0;
 }
 
-enum {FRAME_PAGES=48,FRAMES_PER_PAGE=4};
+enum {FRAME_PAGES=64,LEGACY_PAGES=48,LEGACY_FRAMES=4,FRAME_CACHE_LIMIT=2*1024*1024};
 typedef struct {unsigned clip,first,stamp;unsigned char *data;} FramePage;
 static FramePage pages[FRAME_PAGES];static unsigned page_clock;
+static unsigned page_limit=LEGACY_PAGES,frames_per_page=LEGACY_FRAMES;
+static unsigned char *frame_pool;static size_t frame_pool_bytes;
+static uint64_t frame_reads,frame_read_bytes;
 // Keep the complete player locomotion set resident. Missing diagonals otherwise
 // seek the SD from inside skinning on the first step after a cinematic.
 // Use the linear arena on hardware; the small normal heap also holds scripts.
 enum {RESIDENT_LIMIT=2*1024*1024};
 static unsigned char *resident[1025];static size_t resident_bytes;
 
+static void release_frame_pages(void){
+    if(frame_pool)resident_free(frame_pool);
+    else for(unsigned i=0;i<FRAME_PAGES;i++)free(pages[i].data);
+    memset(pages,0,sizeof pages);frame_pool=NULL;frame_pool_bytes=0;page_clock=0;
+    page_limit=LEGACY_PAGES;frames_per_page=LEGACY_FRAMES;
+}
+static bool prepare_frame_pool(size_t budget){
+    release_frame_pages();if(!bone_count)return false;
+    if(budget>FRAME_CACHE_LIMIT)budget=FRAME_CACHE_LIMIT;
+    for(unsigned frames=16;frames>=8;frames/=2){
+        size_t bytes=(size_t)FRAME_PAGES*frames*bone_count*48;
+        if(bytes>budget)continue;
+        unsigned char *pool=resident_alloc(bytes);if(!pool)continue;
+        frame_pool=pool;frame_pool_bytes=bytes;page_limit=FRAME_PAGES;frames_per_page=frames;
+        for(unsigned i=0;i<FRAME_PAGES;i++)pages[i].data=pool+(size_t)i*frames*bone_count*48;
+        return true;
+    }
+    return false;
+}
+void pose_bank_prepare_cache(void){
+#ifdef __3DS__
+    bool enhanced=true;
+    if(R_FAILED(APT_CheckNew3DS(&enhanced)) || enhanced)return;
+    // World textures and stage models are already loaded. Keep 4 MiB for
+    // additional actor buffers, audio and the optional second eye.
+    size_t available=linearSpaceFree(),reserve=4*1024*1024;
+    prepare_frame_pool(available>reserve?available-reserve:0);
+#else
+    (void)prepare_frame_pool; // Host probes exercise explicit memory budgets.
+#endif
+}
+size_t pose_bank_trim_cache(void){
+    if(frame_pool_bytes){
+        size_t bytes=frame_pool_bytes;
+        release_frame_pages();
+        return bytes;
+    }
+    // The animation bank can stream these frames on demand. Give graphics
+    // one contiguous block at a time, keeping the other warmed clips.
+    unsigned largest=0;
+    for(unsigned i=1;i<=clip_count;i++)
+        if(resident[i] && (!largest || clips[i].frames>clips[largest].frames))largest=i;
+    if(!largest)return 0;
+    size_t bytes=(size_t)clips[largest].frames*bone_count*48;
+    resident_free(resident[largest]);resident[largest]=NULL;resident_bytes-=bytes;
+    return bytes;
+}
+PoseCacheStats pose_bank_cache_stats(void){
+    size_t bytes=frame_pool_bytes;
+    if(!frame_pool)for(unsigned i=0;i<page_limit;i++)if(pages[i].data)bytes+=(size_t)frames_per_page*bone_count*48;
+    return (PoseCacheStats){frame_reads,frame_read_bytes,bytes,page_limit,frames_per_page};
+}
 
 void pose_bank_close(void) {
     free(transition_rules);free(transition_actions);free(transition_pairs);
@@ -103,8 +158,7 @@ void pose_bank_close(void) {
     cue_ranges=NULL;cue_rows=NULL;cue_text=NULL;cue_strings=NULL;
     for(unsigned i=1;i<=clip_count;i++){resident_free(resident[i]);resident[i]=NULL;}resident_bytes=0;
     if(file)fclose(file);
-    for(unsigned i=0;i<FRAME_PAGES;i++){free(pages[i].data);pages[i]=(FramePage){0};}
-    page_clock=0;
+    release_frame_pages();frame_reads=frame_read_bytes=0;
     free(actions);actions=NULL;free(names);names=NULL;free(bindings);bindings=NULL;action_count=0;
     file=NULL;free(skins);free(clips);skins=NULL;clips=NULL;skin_count=clip_count=bone_count=0;
 }
@@ -425,20 +479,26 @@ bool pose_bank_preload_player(unsigned skin){
 }
 bool pose_bank_read_local(unsigned clip,unsigned frame,unsigned bones,void *matrix) {clip=pose_clip_id(clip);
     if(!clip || clip>clip_count || frame>=clips[clip].frames || bones!=bone_count)return false;
-    size_t stride=bones*48;unsigned first=frame/FRAMES_PER_PAGE*FRAMES_PER_PAGE;
+    size_t stride=bones*48;unsigned first=frame/frames_per_page*frames_per_page;
     if(resident[clip]){memcpy(matrix,resident[clip]+frame*stride,stride);return true;}
     FramePage *page=pages;
-    for(unsigned i=0;i<FRAME_PAGES;i++){
+    for(unsigned i=0;i<page_limit;i++){
         FramePage *candidate=pages+i;
         if(candidate->clip==clip && candidate->first==first){page=candidate;break;}
         if(candidate->stamp<page->stamp)page=candidate;
     }
     if(page->clip!=clip || page->first!=first){
-        if(!page->data)page->data=malloc(FRAMES_PER_PAGE*stride);
-        if(!page->data)return !fseek(file,clips[clip].offset+frame*stride,SEEK_SET) && fread(matrix,1,stride,file)==stride;
-        unsigned n=clips[clip].frames-first;if(n>FRAMES_PER_PAGE)n=FRAMES_PER_PAGE;
+        if(!page->data)page->data=malloc(frames_per_page*stride);
+        if(!page->data){
+            frame_reads++;
+            if(fseek(file,clips[clip].offset+frame*stride,SEEK_SET))return false;
+            size_t got=fread(matrix,1,stride,file);frame_read_bytes+=got;return got==stride;
+        }
+        unsigned n=clips[clip].frames-first;if(n>frames_per_page)n=frames_per_page;
         page->clip=page->stamp=0;
-        if(fseek(file,clips[clip].offset+first*stride,SEEK_SET) || fread(page->data,stride,n,file)!=n)return false;
+        frame_reads++;
+        if(fseek(file,clips[clip].offset+first*stride,SEEK_SET))return false;
+        size_t got=fread(page->data,stride,n,file);frame_read_bytes+=got*stride;if(got!=n)return false;
         page->clip=clip;page->first=first;
     }
     page->stamp=++page_clock;memcpy(matrix,page->data+(frame-first)*stride,stride);return true;

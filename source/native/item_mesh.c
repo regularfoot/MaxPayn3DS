@@ -35,7 +35,7 @@ static void close_rat(void){
     memset(&rat,0,sizeof rat);
 }
 static void *read_vertices(FILE *f,size_t bytes){
-    void *p=linearAlloc(bytes);
+    void *p=native_asset_alloc(bytes);
     if(!p)return NULL;
     if(fread(p,1,bytes,f)!=bytes){linearFree(p);return NULL;}
     GSPGPU_FlushDataCache(p,bytes);
@@ -137,7 +137,7 @@ bool item_mesh_load(const char *category,const char *name) {
         ok=fread(&n,4,1,file)==1 && n && n%3==0 && n<=h.vertices-total && native_texture_read(file,model->textures+i);
         if(ok) {model->counts[i]=n;model->loaded++;total+=n;}
     }
-    if(ok && total==h.vertices) model->vertices=linearAlloc(total*sizeof(Vertex));
+    if(ok && total==h.vertices) model->vertices=native_asset_alloc(total*sizeof(Vertex));
     ok=ok && model->vertices && fread(model->vertices,sizeof(Vertex),total,file)==total && fgetc(file)==EOF;
     fclose(file);
     if(ok) {

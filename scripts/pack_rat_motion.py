@@ -4,7 +4,7 @@ from pathlib import Path
 import struct
 
 import numpy as np
-from dade.maxpayne.model import read_model
+from kf2_model import read_model
 from max_payne_sdk.max_kf2 import MaxKF2Reader
 from pack_player import affine, worlds
 

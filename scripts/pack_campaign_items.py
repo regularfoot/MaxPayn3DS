@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 from PIL import Image
 from dade.maxpayne import ras
-from dade.maxpayne.model import read_model
+from kf2_model import read_model
 from max_payne_sdk.max_kf2 import MaxKF2Reader
 from campaign_faces import opposing_faces
 from native_texture import RGB565, RGB8, texture
@@ -37,7 +37,7 @@ def pack(disc,source,out):
         def read(path):return ras.member_bytes(buf,lookup[path])
         def export(kind,name,model,config=None,base=None):
             data=read(model);local=Path(tmp)/Path(model).name;local.write_bytes(data)
-            doc=MaxKF2Reader().parse(local);mesh=read_model(data)
+            doc=MaxKF2Reader().parse(local);mesh=read_model(data,doc)
             transforms={};batches=defaultdict(list);images={}
             for index,(geometry,src) in enumerate(zip(mesh.meshes,doc.meshes,strict=True)):
                 node=src.node;matrix=affine(node.object_to_parent_transform)

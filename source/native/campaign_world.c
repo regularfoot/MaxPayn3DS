@@ -296,7 +296,7 @@ static bool read_mesh(Mesh *m,unsigned count,unsigned expected) {
         m->modes|=1u<<(b.light>>14);m->total+=b.count;
     }
     if(expected!=UINT32_MAX && m->total!=expected) return false;
-    m->vertices=linearAlloc(m->total*sizeof(Vertex));
+    m->vertices=native_asset_alloc(m->total*sizeof(Vertex));
     if(!m->vertices || !read_data(m->vertices,sizeof(Vertex),m->total) || !bind_mesh(m))return false;
     // The worldsphere follows the camera. Only room geometry needs bounds.
     if(expected==UINT32_MAX)return true;
@@ -716,7 +716,7 @@ static bool prepare_stage(void) {
             mask->total+=a->count;
         }
         mask->total+=3;
-        mask->vertices=linearAlloc(mask->total*sizeof(Vertex));if(!mask->vertices)return false;
+        mask->vertices=native_asset_alloc(mask->total*sizeof(Vertex));if(!mask->vertices)return false;
         Vertex *v=mask->vertices;
         for(unsigned j=0;j<count;j++){
             Aperture *a=r->openings+j;
@@ -1020,9 +1020,9 @@ static bool join_guest_collision(void){
         // Leave the small normal heap to poses, scripts and cast models. The
         // linear arena has room for this contiguous CPU collision cache too.
         unsigned capacity=(total+1023u)&~1023u;
-        Triangle *triangles=linearAlloc(capacity*sizeof *triangles);
-        uint8_t *masks=linearAlloc(capacity);
-        SceneBounds *blocks=linearAlloc(((capacity+15)/16)*sizeof *blocks);
+        Triangle *triangles=native_asset_alloc(capacity*sizeof *triangles);
+        uint8_t *masks=native_asset_alloc(capacity);
+        SceneBounds *blocks=native_asset_alloc(((capacity+15)/16)*sizeof *blocks);
         if(!triangles || !masks || !blocks){
             if(triangles)linearFree(triangles);
             if(masks)linearFree(masks);
@@ -1439,7 +1439,7 @@ bool campaign_ray_exit(unsigned room,Point start,Point direction,float *limit,co
     }
     return found;
 }
-static bool ray_solids(const StageRoom *r,const PropSet *guests,Point start,Point dir,float limit,unsigned mask,Hit *hit,int *prop){
+static bool ray_solids(const StageRoom *r,const PropSet *guests,Point start,Point dir,float limit,unsigned mask,Hit *hit,int *prop,unsigned emitter){
     bool found=false;Point normal={0};unsigned face_id=UINT32_MAX;
     Point end={start.x+limit*dir.x,start.y+limit*dir.y,start.z+limit*dir.z};
     Point lo={fminf(start.x,end.x),fminf(start.y,end.y),fminf(start.z,end.z)};
@@ -1447,6 +1447,7 @@ static bool ray_solids(const StageRoom *r,const PropSet *guests,Point start,Poin
     for(unsigned i=0;i<r->info.solids;i++){
         const Solid *g=r->solids+i;
         if(guests && (g->prop<0 || !set_contains(guests,g->prop)))continue;
+        if(emitter!=DIRECTOR_NONE && g->prop>=0 && director_emitter_prop(emitter,g->prop))continue;
         const CampaignProp *p=g->prop<0?NULL:campaign_props+g->prop;
         if(p && (!(prop_channels(p)&mask) || !solid_overlaps(g,lo,hi)))continue;
         for(unsigned first=0;first<g->count;){
@@ -1478,15 +1479,21 @@ static void map_ray(const C3D_Mtx *matrix,Point *start,Point *dir){
     C3D_FVec v=Mtx_MultiplyFVec4(matrix,FVec4_New(dir->x,dir->y,dir->z,0));
     *start=(Point){a.x,a.y,a.z};*dir=(Point){v.x,v.y,v.z};
 }
-static bool ray_geometry(unsigned room,Point start,Point dir,float limit,unsigned mask,Hit *hit,int *prop) {
+static bool emitted_face(unsigned face,void *context){
+    int prop=campaign_hit_prop(face);
+    return prop<0 || !director_emitter_prop(*(unsigned*)context,(unsigned)prop);
+}
+static bool ray_geometry_emitter(unsigned room,Point start,Point dir,float limit,unsigned mask,Hit *hit,int *prop,unsigned emitter) {
     *prop=-1;
     if(room==world.current){
-        if(!scene_trace_mask(start,dir,limit,mask,hit))return false;
+        bool found=emitter==DIRECTOR_NONE?scene_trace_mask(start,dir,limit,mask,hit):
+            scene_trace_filtered(start,dir,limit,mask,hit,emitted_face,&emitter);
+        if(!found)return false;
         *prop=campaign_hit_prop(hit->face);return true;
     }
     if(room>=world.h.rooms)return false;
     const StageRoom *r=world.rooms+room;
-    bool found=ray_solids(r,NULL,start,dir,limit,mask,hit,prop);
+    bool found=ray_solids(r,NULL,start,dir,limit,mask,hit,prop,emitter);
     if(found)limit=hit->distance;
     for(const GuestMesh *g=r->guests;g;g=g->next){
         if(!g->props.count)continue;
@@ -1494,7 +1501,7 @@ static bool ray_geometry(unsigned room,Point start,Point dir,float limit,unsigne
         Point local_start=start,local_dir=dir;
         map_ray(&inverse,&local_start,&local_dir);
         Hit local;int owner;
-        if(!ray_solids(world.rooms+g->owner,&g->props,local_start,local_dir,limit,mask,&local,&owner))continue;
+        if(!ray_solids(world.rooms+g->owner,&g->props,local_start,local_dir,limit,mask,&local,&owner,emitter))continue;
         Point n=local.normal;
         Point normal={inverse.r[0].x*n.x+inverse.r[1].x*n.y+inverse.r[2].x*n.z,
                       inverse.r[0].y*n.x+inverse.r[1].y*n.y+inverse.r[2].y*n.z,
@@ -1507,6 +1514,9 @@ static bool ray_geometry(unsigned room,Point start,Point dir,float limit,unsigne
                    GUEST_FACE_TAG|((unsigned)owner<<GUEST_FACE_SHIFT)|local.face};
     }
     return found;
+}
+static bool ray_geometry(unsigned room,Point start,Point dir,float limit,unsigned mask,Hit *hit,int *prop){
+    return ray_geometry_emitter(room,start,dir,limit,mask,hit,prop,DIRECTOR_NONE);
 }
 // A penetrable prop can receive its script event while the damaging round continues.
 static void pierce_solids(const StageRoom *r,const PropSet *guests,Point start,Point dir,float limit,
@@ -1546,6 +1556,9 @@ void campaign_pierced_props(unsigned room,Point start,Point dir,float limit,uint
 }
 bool campaign_ray_projectile(unsigned room,Point start,Point dir,float limit,bool large,Hit *hit,int *prop){
     return ray_geometry(room,start,dir,limit,large?SCENE_BIG_SHOT:SCENE_SHOT,hit,prop);
+}
+bool campaign_ray_emitted(unsigned emitter,unsigned room,Point start,Point dir,float limit,bool large,Hit *hit,int *prop){
+    return ray_geometry_emitter(room,start,dir,limit,large?SCENE_BIG_SHOT:SCENE_SHOT,hit,prop,emitter);
 }
 bool campaign_ray_wall(unsigned room,Point start,Point dir,float limit,Hit *hit,int *prop){
     return ray_geometry(room,start,dir,limit,SCENE_BODY,hit,prop);
@@ -1666,6 +1679,43 @@ bool campaign_npc_passage(uint16_t *id,Point *position,unsigned destination,Poin
     unsigned room=*id;Point from=*position;
     if(room>=world.h.rooms || destination>=world.h.rooms)return false;
     const StageRoom *r=world.rooms+room;
+    // Cinematics follow authored navigation edges, including gaps in the
+    // collision mesh. Walk the edge in one coordinate frame during the cut.
+    if(!director.controls){
+        const Aperture *opening=NULL;
+        Point delta={0};
+        float nearest=INFINITY;
+        for(unsigned i=0;i<r->info.exits;i++){
+            const Aperture *a=r->openings+i;
+            if(a->exit.room!=destination || !director.exits[a->exit.id])continue;
+            Point goal=campaign_from_room_neighbour(room,i,target);
+            Point d={goal.x-from.x,goal.y-from.y,goal.z-from.z};
+            // Two rooms can share several exits with the same transform. Use
+            // the doorway nearest this edge, independent of the exit order.
+            Point center={(a->box.lo.x+a->box.hi.x)*.5f,(a->box.lo.y+a->box.hi.y)*.5f,
+                          (a->box.lo.z+a->box.hi.z)*.5f};
+            float x=center.x-from.x,y=center.y-(from.y+.70f),z=center.z-from.z;
+            float len2=d.x*d.x+d.y*d.y+d.z*d.z;
+            float t=len2>0?fminf(1,fmaxf(0,(x*d.x+y*d.y+z*d.z)/len2)):0;
+            x-=t*d.x;y-=t*d.y;z-=t*d.z;
+            float distance=x*x+y*y+z*z;
+            if(distance<nearest){opening=a;nearest=distance;delta=d;}
+        }
+        if(!opening)return false;
+        float length=sqrtf(delta.x*delta.x+delta.y*delta.y+delta.z*delta.z);
+        float fraction=length>stride?stride/length:1;
+        Point next={from.x+delta.x*fraction,from.y+delta.y*fraction,from.z+delta.z*fraction};
+        *travel=length*fraction;
+        if(hypotf(delta.x,delta.z)>.0001f)*yaw=atan2f(delta.x,delta.z);
+        Point n=opening->exit.normal,o=opening->verts[0];
+        float side=(next.x-o.x)*n.x+(next.y+.70f-o.y)*n.y+(next.z-o.z)*n.z;
+        if(fraction==1 || side<=0){
+            next=campaign_transform(&opening->exit,next,false);
+            *yaw+=atan2f(opening->exit.transform[6],opening->exit.transform[8]);
+            *id=destination;
+        }
+        *position=next;return true;
+    }
     for(unsigned i=0;i<r->info.exits;i++){
         const Aperture *a=r->openings+i;
         if(a->exit.room!=destination || !director.exits[a->exit.id])continue;

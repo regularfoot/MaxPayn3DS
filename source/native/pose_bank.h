@@ -2,6 +2,7 @@
 #define MP_POSE_BANK_H
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include "bone_pose.h"
 bool pose_bank_two_handed(const char *weapon);
 bool pose_bank_two_handed_bones(const char *weapon);
@@ -28,6 +29,10 @@ bool pose_has_target_event(unsigned action,const char *target,const char *op);
 unsigned pose_bank_skin(const char *name);
 bool pose_bank_open(void);
 void pose_bank_close(void);
+typedef struct {uint64_t reads,read_bytes;size_t cache_bytes;unsigned pages,frames;} PoseCacheStats;
+void pose_bank_prepare_cache(void);
+size_t pose_bank_trim_cache(void);
+PoseCacheStats pose_bank_cache_stats(void);
 uint16_t pose_bank_find(const char *skin,unsigned variant);
 float pose_bank_duration(unsigned clip);
 float pose_bank_rate(unsigned clip);

@@ -4,7 +4,7 @@ import argparse,mmap,re,struct
 from pathlib import Path
 from PIL import Image
 from dade.maxpayne import ras
-from dade.maxpayne.model import read_model
+from kf2_model import read_model
 from native_texture import texture
 from xbox_disc import archive_root
 

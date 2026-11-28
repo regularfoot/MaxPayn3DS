@@ -1,6 +1,7 @@
 #include "language.h"
 #include "campaign_file.h"
 #include "ui.h"
+#include "gyro.h"
 #include "touch.h"
 #include "render.h"
 #include "game_rules.h"
@@ -36,7 +37,7 @@ static WeaponPicker weapon_picker;
 static bool new_model,full_training;
 enum { MIN_PERCENT=25, GYRO_MAX_PERCENT=200, AIM_MAX_PERCENT=250, STEP_PERCENT=5 };
 UiSettings ui_settings={.horizontal=2,.vertical=2,.deadzone=1,.volume=4,.tips=1,.music=3,
-                        .gyro_horizontal=100,.gyro_vertical=100,.reticle=1,
+                        .gyro_horizontal=100,.gyro_vertical=100,.gyro_deadzone=GYRO_DEADZONE_DEFAULT,.reticle=1,
                         .stick_horizontal=100,.stick_vertical=100,.touch_horizontal=100,.touch_vertical=100,.voice=MP_TEXT(0,1)};
 static const char *legacy_config="sdmc:/3ds/maxpayne/settings.bin";
 static const char *config="sdmc:/3ds/maxpayne/settings-v2.bin";
@@ -243,7 +244,8 @@ static bool valid_settings(const UiSettings *s){
     return valid_percent(s->gyro_horizontal,GYRO_MAX_PERCENT) && valid_percent(s->gyro_vertical,GYRO_MAX_PERCENT) &&
         valid_percent(s->stick_horizontal,AIM_MAX_PERCENT) && valid_percent(s->stick_vertical,AIM_MAX_PERCENT) &&
         valid_percent(s->touch_horizontal,AIM_MAX_PERCENT) && valid_percent(s->touch_vertical,AIM_MAX_PERCENT) &&
-        s->world_textures<=3 && s->sky_textures<=4 && s->voice<2 &&
+        abs(s->gyro_bias[0])<=10000 && abs(s->gyro_bias[1])<=10000 && abs(s->gyro_bias[2])<=10000 &&
+        s->gyro_deadzone<=GYRO_DEADZONE_MAX && s->world_textures<=3 && s->sky_textures<=4 && s->voice<2 &&
         s->gyro<2 && s->scheme<4 && s->reticle<3 && s->autoaim<2 && s->lock<2 && s->autoswitch<2 &&
         s->slow_assist<2 && s->recenter<2 && s->quickaim<2 && s->horizontal<=4 && s->vertical<=4 && s->deadzone<=4 &&
         s->volume<=4 && s->inverted<=1 && s->tips<=1 && s->music<=4;
@@ -254,9 +256,9 @@ static bool read_current_settings(const char *path){
     UiSettings s=ui_settings;char tag[4];
     bool ok=fread(tag,1,sizeof tag,file)==sizeof tag && !memcmp(tag,"MPS2",4);
     size_t bytes=ok?fread(&s,1,sizeof s,file):0;
-    ok=ok && (bytes==sizeof s || bytes==offsetof(UiSettings,voice)) && fgetc(file)==EOF && valid_settings(&s);
+    ok=ok && (bytes==sizeof s || bytes==offsetof(UiSettings,gyro_bias) || bytes==offsetof(UiSettings,gyro_deadzone) || bytes==offsetof(UiSettings,voice)) && fgetc(file)==EOF && valid_settings(&s);
     fclose(file);
-    if(ok)ui_settings=s;
+    if(ok){ui_settings=s;gyro_set_bias(s.gyro_bias);}
     return ok;
 }
 static void read_settings(void){
@@ -353,14 +355,17 @@ static void tile(int x,int y,int w,int h,const char *name,bool on,bool current,i
     if (icon>=0) glyph_icon(x+10,y+(h-16)/2,icon,current?WHITE:on?MUTED:GREY);
     label(x+(icon>=0?34:12),y+(h-26)/2,1,name,color,x+w-3);
 }
-enum Page { ROOT, DIFFICULTY, OPTIONS, SETS, CONTROLS, MOVE, COMBAT, WEAPONS, GENERAL, SOUND, CREDITS, QUIT, LOAD_SLOTS, SAVE_SLOTS, TRAIN_MENU, GYRO_MENU, AIM_MENU, GRAPHICS };
-enum Action { PRESET,RESUME,TRAIN,NEWGAME,LEAVE,BACK,SUB,CHANGE,INFO,BONUS,AUTHORED,ANIMATIONS };
+enum Page { ROOT, DIFFICULTY, OPTIONS, SETS, CONTROLS, MOVE, COMBAT, WEAPONS, GENERAL, SOUND, CREDITS, QUIT, LOAD_SLOTS, SAVE_SLOTS, TRAIN_MENU, GYRO_MENU, AIM_MENU, GRAPHICS, GYRO_SENSITIVITY };
+enum Action { PRESET,RESUME,TRAIN,NEWGAME,LEAVE,BACK,SUB,CHANGE,INFO,BONUS,AUTHORED,ANIMATIONS,CALIBRATE,QUICKSAVE,QUICKLOAD };
 typedef struct {const char *name;int action,argument;} Entry;
 typedef struct {const char *name;const Entry *list;int count;enum Page parent;} PageDef;
-enum Setting { DEAD,VOLUME,MUSIC,INVERT,TIPS,RETICLE,AUTOAIM,LOCK,AUTOSWITCH,SLOW_ASSIST,RECENTER,QUICKAIM,GYRO_AIM,GYRO_HORIZONTAL,GYRO_VERTICAL,STICK_X,STICK_Y,TOUCH_X,TOUCH_Y,WORLD_TEXTURES,SKY_TEXTURES,VOICE };
+enum Setting { DEAD,VOLUME,MUSIC,INVERT,TIPS,RETICLE,AUTOAIM,LOCK,AUTOSWITCH,SLOW_ASSIST,RECENTER,QUICKAIM,GYRO_AIM,GYRO_HORIZONTAL,GYRO_VERTICAL,STICK_X,STICK_Y,TOUCH_X,TOUCH_Y,WORLD_TEXTURES,SKY_TEXTURES,VOICE,GYRO_DEADZONE };
+enum { ROOT_QUICKSAVE=8, ROOT_QUICKLOAD };
 static const Entry root[]={
     {MP_TEXT("Продолжить","Continue"),RESUME,0},{MP_TEXT("Обучение","Tutorial"),SUB,TRAIN_MENU},{MP_TEXT("Новая игра","New Game"),SUB,DIFFICULTY},{MP_TEXT("Загрузка","Load Game"),SUB,LOAD_SLOTS},
-    {MP_TEXT("Сохранение","Save Game"),SUB,SAVE_SLOTS},{MP_TEXT("Настройки","Options"),SUB,OPTIONS},{MP_TEXT("Авторы","Credits"),SUB,CREDITS},{MP_TEXT("Выход","Exit"),SUB,QUIT}};
+    {MP_TEXT("Сохранение","Save Game"),SUB,SAVE_SLOTS},{MP_TEXT("Настройки","Options"),SUB,OPTIONS},{MP_TEXT("Авторы","Credits"),SUB,CREDITS},{MP_TEXT("Выход","Exit"),SUB,QUIT},
+    [ROOT_QUICKSAVE]={MP_TEXT("X  Сохранить","X  Quicksave"),QUICKSAVE,0},
+    [ROOT_QUICKLOAD]={MP_TEXT("Y  Загрузить","Y  Quickload"),QUICKLOAD,0}};
 static const Entry training[]={{MP_TEXT("Обучение","Tutorial"),AUTHORED,0},{MP_TEXT("Тренировочные раунды","Practice Rounds"),TRAIN,0}};
 static const Entry difficulty[]={{MP_TEXT("Беглец","Fugitive"),NEWGAME,FUGITIVE},{MP_TEXT("Крутой коп","Hard-Boiled"),NEWGAME,HARD_BOILED},{MP_TEXT("Смерть по прибытии","Dead on Arrival"),NEWGAME,DEAD_ON_ARRIVAL},{MP_TEXT("Минута Нью-Йорка","New York Minute"),NEWGAME,NEW_YORK_MINUTE},{MP_TEXT("Последняя схватка","Last Challenge"),BONUS,0}};
 static const Entry options[]={
@@ -370,7 +375,11 @@ static const Entry options[]={
     {MP_TEXT("Управление","Controls"),SUB,CONTROLS},{MP_TEXT("Анимации персонажа","Character Animations"),ANIMATIONS,0}};
 static const Entry sets[]={{MP_TEXT("1   Стандарт","1   Standard"),PRESET,0},{MP_TEXT("2   Левша","2   Left-Handed"),PRESET,1},{MP_TEXT("3   Кнопки X / Y","3   Swap X / Y"),PRESET,2},{MP_TEXT("4   Левша и X / Y","4   Left-Handed + X / Y"),PRESET,3}};
 static const Entry controls[]={{MP_TEXT("Движение","Movement"),SUB,MOVE},{MP_TEXT("Бой и камера","Combat and Camera"),SUB,COMBAT},{MP_TEXT("Оружие","Weapons"),SUB,WEAPONS},{MP_TEXT("Гироскоп","Gyroscope"),SUB,GYRO_MENU},{MP_TEXT("Чувствительность","Aim Sensitivity"),SUB,AIM_MENU}};
-static const Entry gyro_options[]={{MP_TEXT("Управление наклоном","Tilt to Aim"),CHANGE,GYRO_AIM},{MP_TEXT("По горизонтали","Horizontal"),CHANGE,GYRO_HORIZONTAL},{MP_TEXT("По вертикали","Vertical"),CHANGE,GYRO_VERTICAL}};
+static const Entry gyro_options[]={{MP_TEXT("Управление наклоном","Tilt to Aim"),CHANGE,GYRO_AIM},
+    {MP_TEXT("Чувствительность","Sensitivity"),SUB,GYRO_SENSITIVITY},
+    {MP_TEXT("Мёртвая зона","Dead Zone"),CHANGE,GYRO_DEADZONE},
+    {MP_TEXT("Калибровать гироскоп","Calibrate Gyroscope"),CALIBRATE,0}};
+static const Entry gyro_sensitivity[]={{MP_TEXT("По горизонтали","Horizontal"),CHANGE,GYRO_HORIZONTAL},{MP_TEXT("По вертикали","Vertical"),CHANGE,GYRO_VERTICAL}};
 static const Entry aim_options[]={
     {MP_TEXT("Стик по горизонтали","Stick Horizontal"),CHANGE,STICK_X},{MP_TEXT("Стик по вертикали","Stick Vertical"),CHANGE,STICK_Y},
     {MP_TEXT("Экран по горизонтали","Touch Horizontal"),CHANGE,TOUCH_X},{MP_TEXT("Экран по вертикали","Touch Vertical"),CHANGE,TOUCH_Y}};
@@ -388,7 +397,7 @@ static const PageDef pages[]={PAGE(MP_TEXT("Главное меню","Main Menu"
     PAGE(MP_TEXT("Бой и камера","Combat and Camera"),combat,CONTROLS),PAGE(MP_TEXT("Оружие","Weapons"),weapons,CONTROLS),PAGE(MP_TEXT("Игра","Gameplay"),general,OPTIONS),
     PAGE(MP_TEXT("Звук","Sound"),sound,OPTIONS),{MP_TEXT("Авторы","Credits"),NULL,0,ROOT},PAGE(MP_TEXT("Выход","Exit"),quit,ROOT),{MP_TEXT("Загрузка","Load Game"),NULL,SAVE_COUNT,ROOT},{MP_TEXT("Сохранение","Save Game"),NULL,SAVE_COUNT-2,ROOT},PAGE(MP_TEXT("Обучение","Tutorial"),training,ROOT),
     PAGE(MP_TEXT("Гироскоп","Gyroscope"),gyro_options,OPTIONS),
-    PAGE(MP_TEXT("Чувствительность","Aim Sensitivity"),aim_options,OPTIONS),PAGE(MP_TEXT("Графика","Graphics"),graphics,OPTIONS)};
+    PAGE(MP_TEXT("Чувствительность","Aim Sensitivity"),aim_options,OPTIONS),PAGE(MP_TEXT("Графика","Graphics"),graphics,OPTIONS),PAGE(MP_TEXT("Гироскоп","Gyroscope"),gyro_sensitivity,GYRO_MENU)};
 void ui_animation_card(const char *name,unsigned clip,unsigned total){
     char caption[64];heading(MP_TEXT("Анимации персонажа","Character Animations"));back_button();snprintf(caption,sizeof caption,"%u / %u",clip,total);
     label(12,57,0,caption,MUTED,310);paragraph(12,83,0,name,3,WHITE);
@@ -402,6 +411,7 @@ static uint8_t *setting(int id) {
     case GYRO_AIM:return &ui_settings.gyro;
     case GYRO_HORIZONTAL:return &ui_settings.gyro_horizontal;
     case GYRO_VERTICAL:return &ui_settings.gyro_vertical;
+    case GYRO_DEADZONE:return &ui_settings.gyro_deadzone;
     case STICK_X:return &ui_settings.stick_horizontal;
     case STICK_Y:return &ui_settings.stick_vertical;
     case TOUCH_X:return &ui_settings.touch_horizontal;
@@ -419,18 +429,21 @@ static void write_settings(void){
     if(fclose(file))ok=false;
     if(ok && !rename(config_temp,config))settings_dirty=false;
 }
-static unsigned percent_max(int id){
+static unsigned setting_min(int id){return id==GYRO_DEADZONE?0:MIN_PERCENT;}
+static unsigned setting_step(int id){return id==GYRO_DEADZONE?1:STEP_PERCENT;}
+static unsigned setting_max(int id){
+    if(id==GYRO_DEADZONE)return GYRO_DEADZONE_MAX;
     if(id==GYRO_HORIZONTAL || id==GYRO_VERTICAL)return GYRO_MAX_PERCENT;
     if(id>=STICK_X && id<=TOUCH_Y)return AIM_MAX_PERCENT;
     return 0;
 }
 static bool change(int id,int step){
     uint8_t *value=setting(id);
-    unsigned maximum=percent_max(id);
+    unsigned maximum=setting_max(id);
     int next;
     if(maximum){
-        next=*value+step*STEP_PERCENT;
-        if(next<MIN_PERCENT || next>(int)maximum)return false;
+        next=*value+step*(int)setting_step(id);
+        if(next<(int)setting_min(id) || next>(int)maximum)return false;
     }else{
         int limit;
         if(id==VOICE)limit=bank_voice_languages()==3?2:1;
@@ -509,20 +522,27 @@ static void control_help(enum Page page,const Entry *entry) {
         gspWaitForVBlank();
     }
 }
-static bool enabled(const Entry *e,bool paused) {return (e->action!=ANIMATIONS || (paused && pose_bank_count())) && (e->action!=NEWGAME || (modes&(1u<<e->argument))) && (e->action!=RESUME || paused || slot_valid[0]) && (e->action!=BONUS || cleared) &&
+static bool enabled(const Entry *e,bool paused) {
+    if(e->action==QUICKSAVE)return paused && allow_save;
+    if(e->action==QUICKLOAD)return paused && slot_valid[1];
+    return (e->action!=ANIMATIONS || (paused && pose_bank_count())) && (e->action!=NEWGAME || (modes&(1u<<e->argument))) && (e->action!=RESUME || paused || slot_valid[0]) && (e->action!=BONUS || cleared) &&
         (e->action!=SUB || e->argument!=LOAD_SLOTS || any_save) && (e->action!=SUB || e->argument!=SAVE_SLOTS || allow_save);}
 enum { ROOT_Y=40, ROOT_PITCH=54, MENU_Y=46, MENU_PITCH=40 };
 static int menu_rows(enum Page page){
-    if(page==ROOT)return 8;
-    if(page==AIM_MENU || page==GRAPHICS)return 2;
+    if(page==ROOT)return pages[ROOT].count;
+    if(page==AIM_MENU || page==GRAPHICS || page==GYRO_SENSITIVITY)return 2;
     if(page==SOUND)return 3;
-    if(page==GYRO_MENU)return 3;
+    if(page==GYRO_MENU)return 4;
     if(page==GENERAL || page==COMBAT || page==LOAD_SLOTS || page==SAVE_SLOTS)return 4;
     return 6;
 }
 static TouchRect entry_rect(enum Page page,int row,bool paused){
     if(page==ROOT){
         if(row==0)return (TouchRect){10,40,300,49};
+        if(row==ROOT_QUICKSAVE || row==ROOT_QUICKLOAD){
+            if(!paused)return (TouchRect){0};
+            return (TouchRect){row==ROOT_QUICKSAVE?90:202,5,108,30};
+        }
         int slot=-1;
         if(paused){if(row==4)slot=0;else if(row==3)slot=1;else if(row==5)slot=2;else if(row==7)slot=3;}
         else{if(row==2)slot=0;else if(row==3)slot=1;else if(row==1)slot=2;else if(row==5)slot=3;}
@@ -531,9 +551,12 @@ static TouchRect entry_rect(enum Page page,int row,bool paused){
         if((!paused && row==7) || (paused && row==2))return (TouchRect){163,202,147,30};
         return (TouchRect){0};
     }
-    if(page==AIM_MENU || page==GRAPHICS)return (TouchRect){10,46+82*row,300,76};
+    if(page==AIM_MENU || page==GRAPHICS || page==GYRO_SENSITIVITY)return (TouchRect){10,46+82*row,300,76};
     if(page==SOUND)return row==2?(TouchRect){10,172,300,33}:(TouchRect){10,46+62*row,300,58};
-    if(page==GYRO_MENU)return row==0?(TouchRect){10,46,300,33}:(TouchRect){10,83+62*(row-1),300,58};
+    if(page==GYRO_MENU){
+        const TouchRect rows[]={{10,46,300,33},{10,83,300,33},{10,120,300,76},{10,200,300,33}};
+        return rows[row];
+    }
     if(page==GENERAL || page==COMBAT || page==LOAD_SLOTS || page==SAVE_SLOTS)return (TouchRect){10,46+40*row,300,36};
     return (TouchRect){10+153*(row%2),46+53*(row/2),147,48};
 }
@@ -550,6 +573,7 @@ static TouchRect navigation_rect(enum Page page,int index,bool paused){
     return r;
 }
 static int menu_first(enum Page page,bool paused){
+    if(page==ROOT && paused)return 0; // Open on Resume below the quicksave row.
     int first=-1;
     for(int i=0;i<menu_entries(page);i++)if(menu_selectable(page,i,paused)){
         TouchRect a=navigation_rect(page,i,paused),b=first<0?a:navigation_rect(page,first,paused);
@@ -612,7 +636,7 @@ static uint32_t menu_repeat(MenuRepeat *repeat,uint32_t down,uint32_t held,u64 t
 static void draw_menu(enum Page page,int selected,int top,bool paused,int card){
     const PageDef *p=&pages[page];int entries=menu_entries(page),rows=menu_rows(page);
     menu_background(1);
-    text_px(10,10,20,page==ROOT?(paused?MP_TEXT("ПАУЗА","PAUSE"):"MAX PAYNE"):p->name,WHITE,page==ROOT?310:230);
+    text_px(10,10,20,page==ROOT?(paused?MP_TEXT("ПАУЗА","PAUSE"):"MaxPayn3DS"):p->name,WHITE,page==ROOT?(paused?86:310):230);
     if(page!=ROOT)back_button();
     if(page==CREDITS){
         text_px(10,156,18,"Remedy Entertainment",WHITE,310);
@@ -641,21 +665,25 @@ static void draw_menu(enum Page page,int selected,int top,bool paused,int card){
         if(page==ROOT && paused && i==2)name=MP_TEXT("Новая игра","New Game");
         if(e->action!=CHANGE){
             int px=page==ROOT?17:16;
+            if(e->action==QUICKSAVE || e->action==QUICKLOAD)px=14;
             if(page==SETS || page==DIFFICULTY || page==OPTIONS ||
                (r.h>=42 && text_width(name,px)>r.w-18))wrap_px(r.x+10,r.y+5,r.x+r.w-8,px,name,2,18,color);
             else text_px(r.x+10,r.y+(r.h-22)/2,px,name,color,r.x+r.w-8);
             if(e->action==PRESET && e->argument==ui_settings.scheme)box(r.x+r.w-6,r.y+4,3,r.h-8,ACCENT);
             continue;
         }
-        unsigned value=*setting(e->argument),maximum=percent_max(e->argument);
+        unsigned value=*setting(e->argument),maximum=setting_max(e->argument);
         bool compact=page==GENERAL || page==COMBAT || (page==GYRO_MENU && k==0) || (page==SOUND && e->argument==VOICE);
-        text_px(r.x+9,r.y+3,compact?15:14,name,color,r.x+r.w-(compact?66:10));
+        text_px(r.x+9,r.y+3,compact?15:14,name,color,r.x+r.w-(compact?66:maximum?82:10));
         if(maximum){
-            char text[16];snprintf(text,sizeof text,"%u%%",value);text_px(r.x+r.w-58,r.y+3,14,text,PAPER,r.x+r.w-7);
+            char text[24];
+            if(e->argument==GYRO_DEADZONE)snprintf(text,sizeof text,"%u.%u dps",value/2,(value%2)*5);
+            else snprintf(text,sizeof text,"%u%%",value);
+            text_px(r.x+r.w-78,r.y+3,14,text,PAPER,r.x+r.w-7);
             int y=r.y+r.h-32;
             box(18,y,36,28,LINE);centered(18,y,36,21,"-",PAPER);
             box(266,y,36,28,LINE);centered(266,y,36,21,"+",PAPER);
-            box(64,y+12,192,4,LINE);int marker=64+(value-MIN_PERCENT)*192/(maximum-MIN_PERCENT);
+            box(64,y+12,192,4,LINE);int marker=64+(value-setting_min(e->argument))*192/(maximum-setting_min(e->argument));
             box(64,y+12,marker-64,4,ACCENT);box(marker-2,y+6,4,16,PAPER);
         }else if(page==GRAPHICS){
             char text[48];bool sky=e->argument==SKY_TEXTURES;
@@ -674,6 +702,28 @@ static void draw_menu(enum Page page,int selected,int top,bool paused,int card){
         box(170,210,140,26,PANEL);centered(170,215,140,14,top+rows<entries?MP_TEXT("Дальше >","More >"):MP_TEXT("< Сначала","< First"),PAPER);
     }else if(page==GRAPHICS)text_px(10,220,11,MP_TEXT("После загрузки уровня","Applies on next level load"),MUTED,310);
     flush();
+}
+static void calibrate_gyro(void){
+    heading(MP_TEXT("Калибровка","Calibration"));back_button();
+    wrap_px(12,91,308,16,MP_TEXT("Положите консоль неподвижно. Не двигайте её до окончания проверки.",
+        "Place the console on a steady surface. Keep it still until the check finishes."),4,22,PAPER);flush();
+    if(!gyro_calibration_begin()){ui_notice(MP_TEXT("Гироскоп недоступен","Gyroscope unavailable"));return;}
+    u64 last=svcGetSystemTick();float elapsed=0;
+    GyroCalibration result=GYRO_CALIBRATING;int16_t bias[3];
+    while(aptMainLoop() && result==GYRO_CALIBRATING){
+        bank_tick();hidScanInput();uint32_t down=hidKeysDown();
+        if((down&KEY_B) || ((down&KEY_TOUCH) && back_touch()))break;
+        u64 now=svcGetSystemTick();float dt=fminf(.1f,(now-last)/(float)SYSCLOCK_ARM11);last=now;
+        float previous=elapsed;elapsed+=dt;
+        if(previous>=2)result=gyro_calibration_tick(dt,bias);
+        unsigned progress=(unsigned)(fminf(1,elapsed/3)*296);
+        box(12,208,296,6,LINE);box(12,208,progress,6,ACCENT);flush();gspWaitForVBlank();
+    }
+    gyro_prepare(ui_settings.gyro);
+    if(result==GYRO_CALIBRATED){
+        memcpy(ui_settings.gyro_bias,bias,sizeof bias);settings_dirty=true;
+        ui_notice(MP_TEXT("Гироскоп откалиброван","Gyroscope calibrated"));
+    }else if(result==GYRO_CALIBRATION_MOVED)ui_notice(MP_TEXT("Консоль двигалась. Повторите калибровку.","Movement detected. Please calibrate again."));
 }
 static UiChoice menu_loop(bool paused,bool can_save,UiPauseFrame redraw,void *context) {
     allow_save=can_save;refresh_slots();
@@ -699,25 +749,26 @@ static UiChoice menu_loop(bool paused,bool can_save,UiPauseFrame redraw,void *co
         if(held)last_input=tick;
         bool horizontal=held&(KEY_DLEFT|KEY_DRIGHT),percent_row=false,repeat_allowed=true;
         if(p->list && entries && p->list[*position].action==CHANGE && horizontal){
-            int id=p->list[*position].argument;percent_row=percent_max(id)!=0;
+            int id=p->list[*position].argument;percent_row=setting_max(id)!=0;
             repeat_allowed=percent_row || id==DEAD || id==MUSIC || id==VOLUME;
         }
         down=menu_repeat(&repeat,down,held,tick,repeat_allowed,percent_row);
         if(!paused && page==ROOT && !down && svcGetSystemTick()-last_input>60ULL*SYSCLOCK_ARM11){
             movie_play(attract++%2?"attract01.mpv":"attract00.mpv");ui_title();dirty=true;last_input=svcGetSystemTick();
         }
-        if(!down && (held&KEY_TOUCH) && (page==AIM_MENU || page==GYRO_MENU)){
+        if(!down && (held&KEY_TOUCH) && (page==AIM_MENU || page==GYRO_MENU || page==GYRO_SENSITIVITY)){
             touchPosition pt;hidTouchRead(&pt);
             int row=*position%menu_rows(page);TouchRect r=entry_rect(page,row,paused);
-            int id=p->list[*position].argument;unsigned maximum=percent_max(id);
+            int id=p->list[*position].argument;unsigned maximum=setting_max(id);
             if(maximum && pt.px>=64 && pt.px<=256 && pt.py>=r.y+r.h-32 && pt.py<r.y+r.h){
-                unsigned steps=(maximum-MIN_PERCENT)/STEP_PERCENT;
-                unsigned value=MIN_PERCENT+((pt.px-64)*steps+96)/192*STEP_PERCENT;
+                unsigned minimum=setting_min(id),increment=setting_step(id);
+                unsigned steps=(maximum-minimum)/increment;
+                unsigned value=minimum+((pt.px-64)*steps+96)/192*increment;
                 if(*setting(id)!=value){*setting(id)=value;settings_dirty=dirty=true;}
             }
         }
         if(!down){
-            bool adjusting=page==OPTIONS || page==CONTROLS || page==GYRO_MENU || page==AIM_MENU || page==GRAPHICS;
+            bool adjusting=page==OPTIONS || page==CONTROLS || page==GYRO_MENU || page==AIM_MENU || page==GRAPHICS || page==GYRO_SENSITIVITY;
             if(redraw && page!=CREDITS && (!adjusting || tick-last_frame>=SYSCLOCK_ARM11/15)){
                 redraw(fminf(.075f,(tick-last_frame)/(float)SYSCLOCK_ARM11),context);
                 last_frame=tick;
@@ -725,12 +776,11 @@ static UiChoice menu_loop(bool paused,bool can_save,UiPauseFrame redraw,void *co
             gspWaitForVBlank();
             continue;
         }
-        bool accept=down&KEY_A,back=down&KEY_B;
-        if(page==ROOT && paused && allow_save && (down&KEY_X)){ui_save_slot=1;return UI_SAVE;}
-        if(page==ROOT && paused && slot_valid[1] && (down&KEY_Y)){
-            if(select_save(1))return UI_LOAD;
-            dirty=true;continue;
+        if(page==ROOT && paused && (down&(KEY_X|KEY_Y))){
+            int shortcut=(down&KEY_X)?ROOT_QUICKSAVE:ROOT_QUICKLOAD;
+            if(enabled(&root[shortcut],paused)){*position=shortcut;down=KEY_A;}
         }
+        bool accept=down&KEY_A,back=down&KEY_B;
         if(page==ROOT && !paused && (down&KEY_X)){selected_mode=FUGITIVE;return UI_CAMPAIGN;}
         if(down&KEY_START) {
             if(paused && page==ROOT) return UI_RESUME;
@@ -748,7 +798,7 @@ static UiChoice menu_loop(bool paused,bool can_save,UiPauseFrame redraw,void *co
                 if(!(page==SAVE_SLOTS || (page==LOAD_SLOTS?slot_valid[menu_slot(page,i)]:enabled(&p->list[i],paused))))break;
                 *position=i;columns[page]=r.x+r.w/2;dirty=true;accept=true;
                 if(p->list && p->list[i].action==CHANGE){
-                    int id=p->list[i].argument;unsigned maximum=percent_max(id);
+                    int id=p->list[i].argument;unsigned maximum=setting_max(id);
                     if(maximum){
                         accept=false;
                         if(pt.py>=r.y+r.h-32){
@@ -756,8 +806,9 @@ static UiChoice menu_loop(bool paused,bool can_save,UiPauseFrame redraw,void *co
                             else if(pt.px>=262)down|=KEY_DRIGHT;
                             else{
                                 int x=pt.px<64?64:pt.px>256?256:pt.px;
-                                unsigned steps=(maximum-MIN_PERCENT)/STEP_PERCENT;
-                                *setting(id)=MIN_PERCENT+((x-64)*steps+96)/192*STEP_PERCENT;settings_dirty=true;
+                                unsigned minimum=setting_min(id),increment=setting_step(id);
+                                unsigned steps=(maximum-minimum)/increment;
+                                *setting(id)=minimum+((x-64)*steps+96)/192*increment;settings_dirty=true;
                             }
                         }
                     }else if((id==VOLUME || id==MUSIC || id==DEAD) && pt.py>=r.y+r.h/2){
@@ -804,8 +855,11 @@ static UiChoice menu_loop(bool paused,bool can_save,UiPauseFrame redraw,void *co
         }
         if(!accept || !enabled(e,paused)) continue;
         switch(e->action) {
+        case QUICKSAVE:ui_save_slot=1;return UI_SAVE;
+        case QUICKLOAD:if(select_save(1))return UI_LOAD;break;
         case RESUME:if(paused)return UI_RESUME;if(select_save(0))return UI_LOAD;break;
         case ANIMATIONS:return UI_ANIMATIONS;
+        case CALIBRATE:calibrate_gyro();dirty=true;break;
         case BONUS:return UI_BONUS;
         case TRAIN:return UI_TUTORIAL;
         case AUTHORED:return UI_ORIGINAL_TUTORIAL;
@@ -920,7 +974,7 @@ void ui_weapon_palette(uint32_t owned,uint32_t loaded,int current){
         current==13?MP_TEXT("Молотов","Molotov"):hud_weapon_name;
     int lines=text_width(name,11)>50?2:1;
     wrap_px(122,lines==2?10:16,172,11,name,2,11,PAPER);
-    weapon_icon_scaled(174,5,76,26,current,PAPER);
+    weapon_icon_scaled(174,r.y+1,76,21,current,PAPER);
     bool ammunition=current>=0 && current!=10 && current!=11;
     if(ammunition){
         char rounds[16],spare[24];snprintf(rounds,sizeof rounds,"%u",hud_ammo);snprintf(spare,sizeof spare," / %u",hud_reserve);

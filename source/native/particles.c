@@ -23,7 +23,7 @@ static unsigned drag_count;
 static struct {float mean,spread;} *lifetimes;
 static uint16_t (*variants)[4];
 typedef struct {Point low,high,origin,marker;unsigned room;float ttl;} ClipBox;
-typedef struct {Point origin,forward,up;unsigned owner,room,id,seed;float age,deadline;bool active;} Burst;
+typedef struct {Point origin,forward,up;unsigned owner,room,id,seed;float age,deadline;bool active,attached;} Burst;
 enum { BURSTS=32, SPRITE_CLIPPED=0x8000 };
 static Burst bursts[BURSTS];
 static ClipBox boxes[PARTICLE_SOURCES+BURSTS];
@@ -181,7 +181,8 @@ static Burst *start_burst(unsigned owner,unsigned id,unsigned room,Point at,Poin
         *burst=(Burst){.origin=at,.forward=forward,.up=up,.owner=owner,.room=room,.id=id,.seed=seed,.active=true};
         for(unsigned j=0;j<g->count;j++)
             burst->deadline=fmaxf(burst->deadline,emitter_period(g->first+j,burst,g->period));
-        burst->deadline=fminf(burst->deadline,g->period);
+        // The RPS system step (often 0.1 s) is not the emitter lifetime.
+        // Each layer stops at its own lifetime in particle_emission_count().
         boxes[PARTICLE_SOURCES+i].ttl=0;
         return burst;
     }
@@ -203,6 +204,10 @@ void particles_blood(unsigned owner,unsigned room,Point impact,Point direction){
 }
 static void emit_at(unsigned owner,unsigned id,unsigned amount,unsigned room,Point origin) {
     const Definition *d=defs+id;
+    // Authored flames and smoke keep their emitter shape/lifetime. A nearby
+    // prop is not an axis-aligned ceiling for the entire effect; depth testing
+    // handles its visible occlusion. Only the recessed hearth needs a box.
+    bool bounded=!strcmp(d->name,"fire_fireplace");
     if(d->kind==7 || !nearby(room))return;
     // The original hearth marker sits inside the stacked logs. Emit at their upper surface.
     if(d->kind==1 && !strcmp(d->name,"fire_fireplace")){
@@ -211,7 +216,7 @@ static void emit_at(unsigned owner,unsigned id,unsigned amount,unsigned room,Poi
             origin.y=fmaxf(origin.y,log.point.y+.04f);
     }
     Point low=origin,high=origin;
-    if(d->kind==1 || d->kind==2){
+    if(bounded){
         // Constrain the entire billboard to the visible side of the hearth, walls and ceiling.
         static const Point directions[]={{-1,0,0},{1,0,0},{0,-1,0},{0,1,0},{0,0,-1},{0,0,1}};
         for(unsigned axis=0;axis<6;axis++){
@@ -224,7 +229,7 @@ static void emit_at(unsigned owner,unsigned id,unsigned amount,unsigned room,Poi
     for(unsigned i=0;i<amount;i++){
         Sprite *p=sprites+cursor;cursor=(cursor+1)%LIMIT;
         float x=random_unit()-.5f,z=random_unit()-.5f,r=random_unit(),y=random_unit();
-        *p=(Sprite){.pos=origin,.owner=owner,.low=low,.high=high,.flip=(d->kind==1 || d->kind==2)?SPRITE_CLIPPED:0,.effect=id,.room=room,.life=.35f+.65f*r,.size=.1f+.12f*y,.velocity={x*4,1+y*2,z*4}};
+        *p=(Sprite){.pos=origin,.owner=owner,.low=low,.high=high,.flip=bounded?SPRITE_CLIPPED:0,.effect=id,.room=room,.life=.35f+.65f*r,.size=.1f+.12f*y,.velocity={x*4,1+y*2,z*4}};
         switch(d->kind){
         case 0: p->pos.x+=x*d->area;p->pos.z+=z*d->area;p->pos.y+=(y-.35f)*d->area;
             p->life=2+r;p->size=.025f+.045f*r;p->velocity=(Point){.38f+x,-1.1f-y,.2f+z};break;
@@ -235,7 +240,7 @@ static void emit_at(unsigned owner,unsigned id,unsigned amount,unsigned room,Poi
         case 5: p->size=.028f+r*.1f;p->life=.16f+.35f*y;p->velocity=(Point){x*6,1+r*3,z*6};break;
         default: break;
         }
-        if(d->kind==1 || d->kind==2){
+        if(bounded){
             p->pos.x=fminf(high.x,fmaxf(low.x,p->pos.x));
             p->pos.z=fminf(high.z,fmaxf(low.z,p->pos.z));
         }
@@ -262,7 +267,7 @@ static void emit_layers(unsigned owner,unsigned id,unsigned room,Point marker,Po
                         float begin,float end,ClipBox *box,const Burst *burst){
     const ParticleGroup *g=groups+id;
     unsigned used=0;
-    bool prepared=false,bounded=!burst && (defs[id].kind==1 || defs[id].kind==2);
+    bool prepared=false,bounded=!burst && !strcmp(defs[id].name,"fire_fireplace");
     Point right={0},origin=marker;
     box->ttl-=end-begin;
     for(unsigned i=0;i<g->count;i++){
@@ -387,7 +392,8 @@ void particles_event(unsigned owner,const char *op,const char *name) {
     if(!defs[id].loop && defs[id].kind!=7){
         if(groups){
             Point p,f,u;director_pose(owner,&p,&f,&u);
-            start_burst(owner,id,director.state[owner].room,p,f,u);
+            Burst *b=start_burst(owner,id,director.state[owner].room,p,f,u);
+            if(b)b->attached=true;
         }else emit(owner,id,defs[id].kind==4?12:7);
         return;
     }
@@ -470,6 +476,11 @@ void particles_tick(float dt) {
     }
     for(unsigned i=0;i<BURSTS;i++){
         Burst *b=bursts+i;if(!b->active)continue;
+        if(b->attached){
+            if(b->owner>=director.count){b->active=false;continue;}
+            director_pose(b->owner,&b->origin,&b->forward,&b->up);
+            b->room=director.state[b->owner].room;
+        }
         float end=fminf(b->deadline,b->age+dt);
         if(nearby(b->room))emit_layers(b->owner,b->id,b->room,b->origin,b->forward,b->up,b->age,end,boxes+PARTICLE_SOURCES+i,b);
         b->age=end;if(end>=b->deadline)b->active=false;

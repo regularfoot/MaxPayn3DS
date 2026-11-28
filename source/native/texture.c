@@ -1,12 +1,20 @@
 #include "texture.h"
+#include "pose_bank.h"
 #include <3ds.h>
 #include <stdint.h>
+#include <string.h>
 
 typedef struct {
     uint16_t width,height;
     uint8_t format,max_level,clamp,reserved;
 } TextureHeader;
 _Static_assert(sizeof(TextureHeader)==8,"texture file layout");
+
+void *native_asset_alloc(size_t bytes){
+    void *data=linearAlloc(bytes);
+    while(!data && pose_bank_trim_cache())data=linearAlloc(bytes);
+    return data;
+}
 
 static bool valid_size(unsigned size) {
     return size>=8 && size<=1024 && !(size&(size-1));
@@ -26,7 +34,8 @@ static bool read_texture(FILE *file,C3D_Tex *tex,unsigned limit,bool require_lim
     }
     C3D_TexInitParams params={.width=h.width,.height=h.height,.format=h.format,
                               .maxLevel=h.max_level,.type=GPU_TEX_2D};
-    if (!C3D_TexInitWithParams(tex,NULL,params)) return false;
+    while(!C3D_TexInitWithParams(tex,NULL,params))
+        if(!pose_bank_trim_cache())return false;
     uint32_t bytes=C3D_TexCalcTotalSize(tex->size,h.max_level);
     if (fread(tex->data,1,bytes,file)!=bytes) {
         C3D_TexDelete(tex);
@@ -47,4 +56,30 @@ bool native_texture_read(FILE *file,C3D_Tex *tex){
 }
 bool native_texture_read_limit(FILE *file,C3D_Tex *tex,unsigned limit){
     return read_texture(file,tex,limit,false);
+}
+
+// MAX5 cast files embed their weapon textures. Reuse a resident material
+// only when its sampler, dimensions and every authored mip match.
+bool native_texture_read_or_share(FILE *file,C3D_Tex *tex,const C3D_Tex *candidate,bool *shared){
+    *shared=false;
+    if(!candidate)return native_texture_read(file,tex);
+    long start=ftell(file);
+    TextureHeader h;
+    if(start<0 || fread(&h,sizeof h,1,file)!=1)return false;
+    unsigned wrap=h.clamp?GPU_CLAMP_TO_EDGE:GPU_REPEAT;
+    unsigned mask=GPU_TEXTURE_WRAP_S(3)|GPU_TEXTURE_WRAP_T(3);
+    if(!h.reserved && h.clamp<=1 && h.width==candidate->width && h.height==candidate->height &&
+       h.format==candidate->fmt && h.max_level==candidate->maxLevel &&
+       (candidate->param&mask)==(GPU_TEXTURE_WRAP_S(wrap)|GPU_TEXTURE_WRAP_T(wrap))){
+        size_t bytes=C3D_TexCalcTotalSize(candidate->size,h.max_level);
+        uint8_t block[1024];
+        for(size_t offset=0;offset<bytes;){
+            size_t n=bytes-offset<sizeof block?bytes-offset:sizeof block;
+            if(fread(block,1,n,file)!=n)return false;
+            if(memcmp(block,(const uint8_t*)candidate->data+offset,n))break;
+            offset+=n;
+            if(offset==bytes){*tex=*candidate;*shared=true;return true;}
+        }
+    }
+    return fseek(file,start,SEEK_SET)==0 && native_texture_read(file,tex);
 }

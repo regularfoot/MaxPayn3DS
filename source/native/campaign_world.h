@@ -61,6 +61,7 @@ bool campaign_sound_path(unsigned room,Point listener,unsigned source_room,Point
 bool campaign_camera_trace(Point start,Point direction,float length,const bool *enabled,Hit *hit);
 void campaign_pierced_props(unsigned room,Point start,Point dir,float limit,uint32_t *seen,unsigned owner,float damage);
 bool campaign_ray_projectile(unsigned room,Point start,Point dir,float limit,bool large,Hit *hit,int *prop);
+bool campaign_ray_emitted(unsigned emitter,unsigned room,Point start,Point dir,float limit,bool large,Hit *hit,int *prop);
 bool campaign_ray_wall(unsigned room,Point start,Point direction,float limit,Hit *hit,int *prop);
 enum { CAMPAIGN_CROSS_BLOCKED=-2 };
 bool campaign_npc_passage(uint16_t *room,Point *from,unsigned destination,Point target,

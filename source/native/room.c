@@ -550,6 +550,7 @@ static void render_frame(const Player *p,const Animation *anim,const Camera *cam
     float slider=osGet3DSliderState();
     if (slider>0 && !right_target && !stereo_failed) {
         right_target=C3D_RenderTargetCreate(240,400,GPU_RB_RGBA8,GPU_RB_DEPTH24_STENCIL8);
+        if(!right_target && pose_bank_trim_cache())right_target=C3D_RenderTargetCreate(240,400,GPU_RB_RGBA8,GPU_RB_DEPTH24_STENCIL8);
         if (right_target) C3D_RenderTargetSetOutput(right_target,GFX_TOP,GFX_RIGHT,
             GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8)|GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8));
         else stereo_failed=true;

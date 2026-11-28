@@ -22,6 +22,8 @@ static unsigned clip_bounces,clip_stops;
 static Point surface_at,surface_normal;
 static unsigned bullet_room,blood_hits,explosions,impact_audio,impact_sparks;
 static const char *retail_bank;
+static float level_gravity=20;
+float game_gravity(void){return level_gravity;}
 void particles_burst(unsigned owner,unsigned room,Point at,const char *name){(void)owner;(void)room;(void)at;if(!strcmp(name,"explosion_grenade"))explosions++;
     if(room==1 && !strcmp(name,"bullethit_generic"))impact_sparks++;}
 const char *campaign_room_surface(unsigned room,unsigned face){(void)face;return room==1?"metal":"default";}
@@ -130,6 +132,10 @@ static unsigned glass_hits;
 bool campaign_ray_projectile(unsigned room,Point start,Point dir,float limit,bool large,Hit *hit,int *prop){
     if(room==1 && glass_wall && !large){*prop=-1;return false;}
     return campaign_ray_wall(room,start,dir,limit,hit,prop);
+}
+bool campaign_ray_emitted(unsigned emitter,unsigned room,Point start,Point dir,float limit,bool large,Hit *hit,int *prop){
+    assert(emitter && emitter<director.count && !(defs[emitter].flags&4));
+    return campaign_ray_projectile(room,start,dir,limit,large,hit,prop);
 }
 void campaign_pierced_props(unsigned room,Point start,Point dir,float limit,uint32_t *seen,unsigned owner,float damage){
     (void)owner;(void)damage;
@@ -260,6 +266,22 @@ int main(int argc,char **argv){
     assert(first && !strcmp(first->weapons[0],"ingram") && first->amount==10);
     assert(repeat && !strcmp(repeat->weapons[0],"ingramdual") && repeat->amount==20);
     drop_table=false;assert(combat_open() && !combat_drop_grant(&drop,true));
+    // A five-second jet must keep emitting well after the RPS 0.1-second
+    // system step. Integration stays identical on Old/New frame rates.
+    {
+        ParticleLayer jet={0};
+        for(unsigned k=0;k<8;k++)jet.keys[k].emitted=6.f*k/7; // 60 particles/s packed at 0.1 s.
+        for(unsigned rate=20;rate<=120;rate+=10){
+            unsigned total=0,late=0;
+            for(unsigned frame=0;frame<6*rate;frame++){
+                int count=particle_emission_count(&jet,(float)frame/rate,(float)(frame+1)/rate,5,.1f,.5f,1);
+                assert(count>=0);total+=count;
+                if(frame>=rate && frame<4*rate)late+=count;
+                if(frame>=5*rate)assert(!count);
+            }
+            assert(total==300 && late==180);
+        }
+    }
     if(argc==2){
         ParticleLayer layer={0};
         for(unsigned k=0;k<8;k++)layer.keys[k].emitted=500.f*k/7;
@@ -319,6 +341,35 @@ int main(int argc,char **argv){
             assert(fx.flash==0); // A melee damage volume must never draw fire.
             assert(fx.next==marks);ground=false;states[1].enabled=true;
         }
+        // Authored extinguisher nozzles are rolled and pitched. Local X
+        // must follow their actual right axis, not a world-up reconstruction
+        // that sprays backwards into the mounting wall and leaves foam there.
+        assert(combat_open());
+        const Point fronts[]={{-1,0,0},{0,0,1}};
+        const Point ups[]={{0,-.9396926f,-.3420201f},{-.3420201f,-.9396926f,0}};
+        const Point rights[]={{0,.3420201f,-.9396926f},{-.9396926f,.3420201f,0}};
+        for(unsigned pose=0;pose<2;pose++)for(unsigned sample=0;sample<64;sample++){
+            assert(combat_launch_oriented("debris_foam",0,0,muzzle,fronts[pose],ups[pose]));
+            Projectile *foam=campaign_projectiles;
+            Point v=foam->velocity;float speed=sqrtf(v.x*v.x+v.y*v.y+v.z*v.z);
+            float dot=(v.x*rights[pose].x+v.y*rights[pose].y+v.z*rights[pose].z)/speed;
+            assert(speed>3.9f && speed<4.1f && dot>.92f);
+            if(!pose)assert(v.z<0);else assert(v.x<0);
+            foam->active=false;
+        }
+        // The retail projectile manager receives the level gravity. A fixed
+        // 9.81 makes foam and glass land too far from the broken source.
+        for(unsigned scale=0;scale<2;scale++){
+            level_gravity=scale?10:20;
+            assert(combat_open());ground=false;wall_x=0;
+            assert(combat_launch_oriented("debris_foam",0,0,(Point){0,5,-10},fronts[0],ups[0]));
+            Projectile *foam=campaign_projectiles;
+            foam->velocity=(Point){0,0,-4};
+            for(unsigned frame=0;frame<30;frame++)combat_tick(1.f/60,&fx);
+            assert(foam->active && fabsf(foam->velocity.y+level_gravity*.5f)<.0001f);
+            assert(fabsf(foam->position.y-(5-level_gravity*31.f/240))<.0001f);
+        }
+        level_gravity=20;
         // One grenade on the near side, with an NPC one metre past the rotated door.
         // A closed door stops noise and damage. A solid wall beyond an open door
         // still protects against the blast while the noise reaches the next room.

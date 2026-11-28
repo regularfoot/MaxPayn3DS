@@ -34,6 +34,8 @@ typedef struct {
     uint16_t *characters,*contact_triggers,*use_triggers,*pose_started;
     uint32_t mesh_contacts[CAMPAIGN_PROPS/32];
     uint8_t *contacts;
+    bool *scripted_wakeup;
+    unsigned nonreactive;
     unsigned character_count,trigger_count,use_count;
     uint16_t activator,activator_name,pose_key[16];
     Transform *transform;Track *tracks;Affine *frames;
@@ -135,7 +137,7 @@ float director_prop_travel(void){
 void director_close(void) {
     pose_bank_close();camera_bank_close();
     free(prog.def);free(prog.events);free(prog.clips);free(prog.messages);free(prog.offsets);free(prog.strings);
-    free(prog.text_slots);free(prog.by_name);free(director.state);free(director.requires_combat_target);
+    free(prog.text_slots);free(prog.by_name);free(director.state);free(director.requires_combat_target);free(prog.scripted_wakeup);
     free(prog.characters);free(prog.contact_triggers);free(prog.contacts);free(prog.use_triggers);free(prog.pose_started);
     free(prog.transform);free(prog.tracks);free(prog.frames);
     director=(Director){0};prog=(Program){0};
@@ -196,6 +198,25 @@ static bool needs_scripted_opponent(const EntityDef *d){
     return initial_ai==text_id("nonreactive") && initial_weapon==text_id("empty") && arms && fights;
 }
 static bool find_scripted_combatants(void){
+    prog.nonreactive=text_id("nonreactive");
+    unsigned machine=text_id("c_setstatemachine"),idle=text_id("idle");
+    if(prog.nonreactive!=DIRECTOR_NONE && idle!=DIRECTOR_NONE){
+        prog.scripted_wakeup=calloc(director.count,sizeof(*prog.scripted_wakeup));
+        if(!prog.scripted_wakeup)return false;
+        for(unsigned owner=0;owner<director.count;owner++){
+            const EntityDef *d=prog.def+owner;
+            for(unsigned i=d->first_event;i<d->first_event+d->events;i++){
+                const Event *e=prog.events+i;
+                for(unsigned j=e->first;j<e->first+e->count;j++){
+                    const Message *m=prog.messages+j;
+                    if(m->op!=machine || !m->count || m->args[0]!=idle)continue;
+                    unsigned id=prog.by_name[m->target];
+                    if(id && id<director.count && id!=owner && (prog.def[id].flags&4))
+                        prog.scripted_wakeup[id]=true;
+                }
+            }
+        }
+    }
     unsigned op=text_id("c_settargetcharacter");
     if(op==DIRECTOR_NONE)return true;
     director.requires_combat_target=calloc(director.count,sizeof(bool));
@@ -353,12 +374,17 @@ void director_transfer_weapon(const char *actor,const char *weapon) {
     if(character<director.count && (prog.def[character].flags&4) && gun!=DIRECTOR_NONE)director.state[character].weapon=gun;
 }
 static void dispatch(unsigned id,enum EventType type,uint16_t key);
-void director_activate_character(unsigned id){
+static void activate_character(unsigned id,bool forced){
     EntityState *e=director.state+id;
+    // An outside script wakes this character by changing its AI. Sharing the
+    // player's room or seeing through a doorway must not run OnActivate early.
+    if(!forced && prog.scripted_wakeup && prog.scripted_wakeup[id] &&
+       e->ai==prog.nonreactive && e->aim>=director.count)return;
     if(!e->activated && !e->dead && e->enabled && (director.def[id].flags&4) && !director_needs_target(id)){
         e->activated=true;dispatch(id,EV_ACTIVATE,0);
     }
 }
+void director_activate_character(unsigned id){activate_character(id,false);}
 static void select_pose(unsigned id,bool restart) {
     EntityState *e=director.state+id;
     if(e->dead)return;
@@ -534,7 +560,7 @@ static void execute(const Message *m,unsigned owner) {
             if(strstr(op,"shoot")) st->hostile=true;
         } else if(!strcmp(op,"c_forceupdate")) {
             st->active_seconds=fmaxf(st->active_seconds,amount);
-            if(amount>0)director_activate_character(target);
+            if(amount>0)activate_character(target,true);
         } else if(!strcmp(op,"c_sendspecial")) dispatch(target,EV_SPECIAL,0);
         else if(!strcmp(op,"cam_attachtodo")) {
             if(amount>0) director.camera=target;
@@ -596,6 +622,17 @@ static Affine compose_motion(const float parent[12],Affine local){
         v[0]=q.x;v[1]=q.y;v[2]=q.z;
     }
     return local;
+}
+bool director_emitter_prop(unsigned entity,unsigned prop){
+    if(!entity || entity>=director.count || prop>=CAMPAIGN_PROPS || (prog.def[entity].flags&4))return false;
+    unsigned source=prog.def[entity].prop;
+    if(source==DIRECTOR_NONE && prog.transform){
+        unsigned parent=prog.transform[entity].parent;
+        if(parent<director.count)source=prog.def[parent].prop;
+    }
+    // Do not ignore higher ancestors: e.g. a bottle attached to a train must
+    // still collide with that train's floor and walls after leaving the bottle.
+    return source==prop;
 }
 void director_pose(unsigned id,Point *position,Point *forward,Point *up) {
     const EntityState *e=director.state+id;

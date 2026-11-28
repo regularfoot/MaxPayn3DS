@@ -38,13 +38,13 @@ int main(void){
     assert(calls==4 && room==1 && fabsf(from.x-.3f)<.0001f && a.portal_travel>0);
     assert(campaign_nav_step(&a,&from,&room,target,1,.05f,0,&yaw,true));
     assert(fabsf(from.x-.4f)<.0001f && a.portal_travel==0);
-    from=(Point){0};room=0;a=(NavAgent){0};director.controls=false;open_door=false;
+    from=(Point){0};room=0;a=(NavAgent){0};director.controls=false;
     assert(campaign_nav_step(&a,&from,&room,target,1,.05f,0,&yaw,true));
-    assert(calls==4 && room==1); // Authored cinematic blocking keeps its graph.
+    assert(calls==5 && room==0 && fabsf(from.x-.1f)<.0001f);
     from=(Point){0};room=0;a=(NavAgent){0};director.controls=true;
     director.exits[0]=director.exits[1]=false;open_door=true;
     assert(!campaign_nav_step(&a,&from,&room,target,1,.05f,0,&yaw,true));
-    assert(calls==4 && room==0 && from.x==0);
+    assert(calls==5 && room==0 && from.x==0);
     campaign_nav_close();
     // An enemy can be teleported/newly ordered while its previous target was
     // in this same room. The old next node must not send it back the other way.

@@ -25,6 +25,8 @@ bool scene_toggle_crouch(Player *p);
 bool scene_ground(Point feet,Hit *hit);
 void scene_close(void);
 bool scene_trace_mask(Point start,Point direction,float length,unsigned mask,Hit *hit);
+bool scene_trace_filtered(Point start,Point direction,float length,unsigned mask,Hit *hit,
+                          bool (*accept)(unsigned face,void *context),void *context);
 bool scene_trace(Point start,Point direction,float length,Hit *hit);
 typedef bool (*CameraTrace)(Point,Point,float,Hit *);
 bool scene_death_camera(Camera *camera,Point pivot,CameraTrace trace);

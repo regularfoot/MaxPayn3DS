@@ -50,6 +50,8 @@ void director_tick(float dt);
 void director_camera_tick(float real);
 unsigned director_view_room(void);
 void director_pose(unsigned entity,Point *position,Point *forward,Point *up);
+// An attached emitter inherits its nearest physical source mesh.
+bool director_emitter_prop(unsigned entity,unsigned prop);
 const char *director_text(unsigned id);
 void director_recover_objectives(unsigned last,unsigned visible,const char *keys[3]);
 static inline bool director_needs_target(unsigned id){

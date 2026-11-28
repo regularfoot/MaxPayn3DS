@@ -16,7 +16,7 @@ build/host/test-native-scene: tests/test_native_scene.c source/native/portal.c s
 	@mkdir -p build/host
 	$(CC_HOST) $(HOST_FLAGS) tests/test_native_scene.c source/native/scene.c source/native/touch.c source/native/portal.c -lm -o $@
 
-build/host/test-campaign-ballistics: tests/test_campaign_ballistics.c source/native/campaign_combat.c source/native/campaign_combat.h source/native/campaign_world.h source/native/director.h source/native/scene.c source/native/scene.h source/native/particle_layer.h
+build/host/test-campaign-ballistics: tests/test_campaign_ballistics.c source/native/campaign_combat.c source/native/campaign_combat.h source/native/game_rules.h source/native/campaign_world.h source/native/director.h source/native/scene.c source/native/scene.h source/native/particle_layer.h
 	@mkdir -p build/host
 	$(CC_HOST) $(HOST_FLAGS) tests/test_campaign_ballistics.c source/native/campaign_combat.c source/native/scene.c -lm -o $@
 
@@ -28,12 +28,23 @@ build/host/test-native-voice: tests/native_voice_probe.c source/native/audio_ban
 	@mkdir -p build/host
 	$(CC_HOST) -std=c11 -O2 -Wall -Wextra -Werror -pthread -Itests/audio_host -Isource/native tests/native_voice_probe.c -lm -o $@
 
-test: build/host/test-native-scene build/host/test-campaign-ballistics build/host/test-native-nav build/host/test-native-voice
+build/host/test-pose-frame-cache: tests/test_pose_frame_cache.c source/native/pose_bank.c source/native/pose_bank.h source/native/bone_pose.h
+	@mkdir -p build/host
+	$(CC_HOST) $(HOST_FLAGS) -Isource/native tests/test_pose_frame_cache.c -lm -o $@
+
+build/host/test-native-gyro: tests/native_gyro_probe.c source/native/gyro.c source/native/gyro.h tests/ui_host/3ds.h
+	@mkdir -p build/host
+	$(CC_HOST) $(HOST_FLAGS) -Itests/ui_host -Isource/native tests/native_gyro_probe.c -lm -o $@
+
+test: build/host/test-native-gyro build/host/test-native-scene build/host/test-campaign-ballistics build/host/test-native-nav build/host/test-native-voice build/host/test-pose-frame-cache
+	./build/host/test-native-gyro
 	./build/host/test-native-scene
 	./build/host/test-campaign-ballistics
 	./build/host/test-native-nav
 	./build/host/test-native-voice
+	./build/host/test-pose-frame-cache
 	python3 tests/test_voice_bank.py
+	python3 tests/test_kf2_primitives.py
 
 .PHONY: native-full
 GAME_DISC ?= game

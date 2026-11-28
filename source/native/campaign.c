@@ -248,13 +248,16 @@ static void action(unsigned id,const char *op,const char *const *args,unsigned c
     if(!strcmp(op,"gm_transferplayerweaponto") && count)
         director_transfer_weapon(args[0],inventory.equipped>=0?guns[inventory.equipped].id:"");
     if(id<director.count && (!strcmp(op,"p_createprojectile") || !strcmp(op,"p_createprojectiletobone"))) {
-        Point origin,forward;director_pose(id,&origin,&forward,NULL);
+        Point origin,forward,up;director_pose(id,&origin,&forward,&up);
         if(!strcmp(op,"p_createprojectiletobone") && count>2 && actors && (director.def[id].flags&4)){
             Player body=actors[id].body;body.position=director.state[id].position;body.yaw=director.state[id].yaw;
             origin=actor_attachment(&body,&actors[id].animation,!strcmp(args[2],"gun"));
         }
         unsigned copies=count>1?atoi(args[1]):1;
-        for(unsigned i=0;i<(copies?copies:1) && i<16;i++) combat_launch(args[0],id,director.state[id].room,origin,forward);
+        for(unsigned i=0;i<(copies?copies:1) && i<16;i++){
+            if(director.def[id].flags&4)combat_launch(args[0],id,director.state[id].room,origin,forward);
+            else combat_launch_oriented(args[0],id,director.state[id].room,origin,forward,up);
+        }
     }
     if(id && id<director.count && (director.def[id].flags&4) && arsenals && op[0]=='c')npc_inventory(id,op,args,count);
     if(!id) {
@@ -363,14 +366,17 @@ typedef struct {
 static void log_room_timing(const char *stage,const RoomTiming *t) {
     if(!log_file || !t->frames)return;
     const double ms=1000./SYSCLOCK_ARM11;
+    PoseCacheStats cache=pose_bank_cache_stats();
     fprintf(log_file,"PERF stage=%s room=%u frames=%u mean_ms=%.2f worst_ms=%.2f over_20ms=%u "
             "worst_from=%u setup_ms=%.2f sim_ms=%.2f prepare_ms=%.2f draw_ms=%.2f "
             "audio_ms=%.2f room_ms=%.2f contact_ms=%.2f save_ms=%.2f gyro_ms=%.2f input_ms=%.2f "
-            "gpu_wait_ms=%.2f skin_ms=%.2f effects_ms=%.2f commands_ms=%.2f gpu_end_ms=%.2f\n",
+            "gpu_wait_ms=%.2f skin_ms=%.2f effects_ms=%.2f commands_ms=%.2f gpu_end_ms=%.2f "
+            "pose_reads=%llu pose_read_bytes=%llu pose_cache_bytes=%lu pose_page_frames=%u\n",
             stage,t->room,t->frames,t->total*ms/t->frames,t->worst*ms,t->over_budget,
             t->worst_from,t->setup*ms,t->simulation*ms,t->prepare*ms,t->draw*ms,
             t->parts.audio*ms,t->parts.room*ms,t->parts.contact*ms,t->parts.save*ms,t->parts.gyro*ms,t->parts.input*ms,
-            t->render.wait*ms,t->render.skin*ms,t->render.effects*ms,t->render.commands*ms,t->render.finish*ms);
+            t->render.wait*ms,t->render.skin*ms,t->render.effects*ms,t->render.commands*ms,t->render.finish*ms,
+            (unsigned long long)cache.reads,(unsigned long long)cache.read_bytes,(unsigned long)cache.cache_bytes,cache.frames);
 }
 static bool camera_obstacle(Point start,Point dir,float length,Hit *hit){
     return campaign_camera_trace(start,dir,length,director.exits,hit);
@@ -1200,14 +1206,15 @@ ActorLight campaign_model_light(unsigned slot){
     return room_model_light(e->room,&body,true,!director.controls);
 }
 static void draw_item(unsigned room,Point pos,float yaw,float roll,float spin,const char *category,const char *name,
-                      int uniform,const C3D_Mtx *combined,const MotionStyle *animal) {
+                      int uniform,const C3D_Mtx *combined,const MotionStyle *animal,const C3D_Mtx *orientation) {
     for(unsigned portal=campaign_first_view(room);portal!=255;portal=campaign_next_view(portal)){
         if(!campaign_view_enabled(portal,director.exits) || !campaign_visible_transform(portal))continue;
         Player body={.position=pos,.yaw=yaw};
         if(!campaign_placement(room,portal,&body))continue;
         C3D_Mtx model=*combined;
         Mtx_Translate(&model,body.position.x,body.position.y,body.position.z,true);
-        Mtx_RotateY(&model,body.yaw,true);
+        Mtx_RotateY(&model,orientation?body.yaw-yaw:body.yaw,true);
+        if(orientation){C3D_Mtx placed;Mtx_Multiply(&placed,&model,orientation);model=placed;}
         if(roll)Mtx_RotateZ(&model,roll,true);
         if(spin)Mtx_RotateX(&model,spin,true);
         campaign_stencil(portal);
@@ -1220,19 +1227,33 @@ void campaign_draw_items(int uniform,const C3D_Mtx *combined) {
     for(unsigned i=0;i<sizeof casings/sizeof *casings;i++){
         const Casing *b=casings+i;
         if(b->life>0 && b->launched)draw_item(b->room,b->position,0,b->settled?1.57f:b->life*b->spin,
-            b->settled?0:b->life*6,"cases",case_events[b->gun].mesh,uniform,combined,NULL);
+            b->settled?0:b->life*6,"cases",case_events[b->gun].mesh,uniform,combined,NULL,NULL);
     }
     for(unsigned i=1;i<director.count;i++) {
         const char *category=NULL,*name=world_item(i,&category);
         if(!name)continue;
         const EntityState *e=director.state+i;
-        Point pos;director_pose(i,&pos,NULL,NULL);
+        Point pos,forward,up;director_pose(i,&pos,&forward,&up);
+        C3D_Mtx orientation;const C3D_Mtx *authored=NULL;
+        if(director.def[i].flags&2){
+            // Placed pickups retain authored pitch/roll and moving-parent motion.
+            // The portal yaw is applied separately by draw_item.
+            Point right={up.y*forward.z-up.z*forward.y,up.z*forward.x-up.x*forward.z,up.x*forward.y-up.y*forward.x};
+            float length=sqrtf(right.x*right.x+right.y*right.y+right.z*right.z);
+            if(length>.0001f){
+                right.x/=length;right.y/=length;right.z/=length;
+                Mtx_Identity(&orientation);
+                orientation.r[0]=FVec4_New(right.x,up.x,forward.x,0);
+                orientation.r[1]=FVec4_New(right.y,up.y,forward.y,0);
+                orientation.r[2]=FVec4_New(right.z,up.z,forward.z,0);authored=&orientation;
+            }
+        }
         draw_item(e->room,pos,e->yaw,e->dead && strcmp(category,"cast")?1.5707963f:0,0,category,name,uniform,combined,
-            !strcmp(category,"cast")?styles+i:NULL);
+            !strcmp(category,"cast")?styles+i:NULL,authored);
     }
     for(unsigned i=0;i<PROJECTILE_LIMIT;i++) {
         const Projectile *p=campaign_projectiles+i;bool pickup=false;const char *name=combat_mesh(p,&pickup);
-        if(name)draw_item(p->room,p->position,0,0,p->age*4,projectile_folder(name,pickup),name,uniform,combined,NULL);
+        if(name)draw_item(p->room,p->position,0,0,p->age*4,projectile_folder(name,pickup),name,uniform,combined,NULL,NULL);
     }
 }
 void campaign_draw_weapon(unsigned instance,const Animation *animation,int uniform,const C3D_Mtx *body) {
@@ -1834,6 +1855,12 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
     preload_weapon_sounds(false);
     ui_loading_progress(90);
     if(!preload_stage_models() || !async_save_open())goto done;
+    pose_bank_prepare_cache();
+    if(log_file){
+        PoseCacheStats cache=pose_bank_cache_stats();
+        fprintf(log_file,"LOAD pose_cache pages=%u frames=%u bytes=%lu linear_free=%lu\n",
+                cache.pages,cache.frames,(unsigned long)cache.cache_bytes,(unsigned long)linearSpaceFree());
+    }
     u64 gyro_begin=svcGetSystemTick();gyro_prepare(ui_settings.gyro);
     if(log_file)fprintf(log_file,"LOAD gyro stage=%s enabled=%u elapsed_ms=%.2f\n",stage,ui_settings.gyro,(svcGetSystemTick()-gyro_begin)*(1000./SYSCLOCK_ARM11));
     campaign_update_moving_rooms();
@@ -2087,7 +2114,7 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
         float x=player_input?axis(move.dx):0,z=player_input?axis(move.dy):0;
         bool focused=false;
         if(player_input) {
-            GyroLook motion=gyro_read(real,ui_settings.gyro_horizontal,ui_settings.gyro_vertical);
+            GyroLook motion=gyro_read(real,ui_settings.gyro_horizontal,ui_settings.gyro_vertical,ui_settings.gyro_deadzone);
             float turn=cstick_axis(look.dx,ui_settings.deadzone),pitch=cstick_axis(look.dy,ui_settings.deadzone);
             float manual_yaw=touch_look_angle(turn+!!(held&KEY_DRIGHT)-!!(held&KEY_DLEFT),gesture.dx,real,ui_settings.stick_horizontal,ui_settings.touch_horizontal,false);
             float manual_pitch=touch_look_angle(pitch+!!(held&KEY_DUP)-!!(held&KEY_DDOWN),gesture.dy,real,ui_settings.stick_vertical,ui_settings.touch_vertical,true);

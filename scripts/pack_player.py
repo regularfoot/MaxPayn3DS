@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 from PIL import Image
-from dade.maxpayne.model import read_model
+from kf2_model import read_model
 from max_payne_sdk.max_kf2 import MaxKF2Reader
 
 CLIPS = ('idle_aim_beretta', 'Walk', 'Run', 'WalkBackward', 'StrafeLeft', 'StrafeRight',
@@ -107,7 +107,7 @@ def pack_player(read, encode_texture, dest, enemy=False, young=False, skin_model
         ends = []
         for folder, filename, part in models:
             geom = document(folder+filename)
-            model = read_model(read(folder+filename))
+            model = read_model(read(folder+filename),geom)
             texture_ids = {}
             for mat, name in model.materials.items():
                 texture_ids[mat] = len(textures)

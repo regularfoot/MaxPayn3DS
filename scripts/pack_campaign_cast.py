@@ -8,11 +8,14 @@ import re
 from dade.maxpayne import ras
 from native_texture import texture
 from pack_player import pack_player
+from kf2_model import TOPOLOGY_VERSION
 from xbox_disc import archive_root
 
 
 def pack(disc,source,out):
     out=out/'cast';out.mkdir(exist_ok=True,parents=True)
+    stamp=out/'topology.version'
+    current=stamp.is_file() and stamp.read_text()==TOPOLOGY_VERSION
     skins=set()
     for path in source.glob('*.json.gz'):
         skins.update(x['character_name'].lower() for x in json.load(gzip.open(path))['characters'])
@@ -25,7 +28,7 @@ def pack(disc,source,out):
                 # Its pigrat skeleton is independent of the human bone palette.
                 continue
             dest=out/(skin+'.actor')
-            if dest.is_file():continue
+            if dest.is_file() and current:continue
             config=read('data/database/skins/'+skin+'.txt').decode('latin1')
             filenames=re.findall(r'[^\s;="]+\.kfs',config,re.I)
             folder='data/database/skins/'+skin+'/'
@@ -43,6 +46,7 @@ def pack(disc,source,out):
             except (KeyError,ValueError,IndexError) as error:
                 errors.append((skin,str(error)));temp.unlink(missing_ok=True)
         if errors:raise ValueError(errors)
+        stamp.write_text(TOPOLOGY_VERSION)
 
 
 if __name__=='__main__':

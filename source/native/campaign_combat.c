@@ -4,6 +4,7 @@
 #include "director.h"
 #include "audio_bank.h"
 #include "particles.h"
+#include "game_rules.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -268,7 +269,7 @@ typedef struct {
     Hit hit;
     int actor,prop;
     float travel;
-    bool geometry_only,large;
+    bool geometry_only,large,emitted;
     uint32_t *pierced;
 } RayPath;
 static bool cast_body(RayPath *ray,float limit){
@@ -295,7 +296,8 @@ static bool cast_path(RayPath *r,float range,unsigned owner,float damage,bool re
     for(unsigned depth=0;depth<8;depth++){
         float boundary=remaining;CampaignExit exit;
         bool portal=campaign_ray_exit(r->room,r->start,r->direction,&boundary,NULL,&exit);
-        bool wall=campaign_ray_projectile(r->room,r->start,r->direction,boundary,r->large,&r->hit,&r->prop);
+        bool wall=r->emitted?campaign_ray_emitted(owner,r->room,r->start,r->direction,boundary,r->large,&r->hit,&r->prop):
+            campaign_ray_projectile(r->room,r->start,r->direction,boundary,r->large,&r->hit,&r->prop);
         bool body=false;r->actor=-1;
         if(!r->geometry_only){
             prepare_targets(owner,r->room);
@@ -494,6 +496,18 @@ bool combat_launch(const char *name,unsigned owner,unsigned room,Point origin,Po
 bool combat_launch_attached(const char *name,unsigned owner,unsigned room,Point origin,const Point axes[3]){
     return launch_projectile(name,owner,room,origin,axes[2],NULL,axes);
 }
+bool combat_launch_oriented(const char *name,unsigned owner,unsigned room,Point origin,Point forward,Point up){
+    float size=length(forward);
+    forward=size>.00001f?along((Point){0},forward,1/size):(Point){0,0,1};
+    Point right={up.y*forward.z-up.z*forward.y,up.z*forward.x-up.x*forward.z,up.x*forward.y-up.y*forward.x};
+    size=length(right);
+    if(size>.00001f){
+        right=along((Point){0},right,1/size);
+        up=(Point){forward.y*right.z-forward.z*right.y,forward.z*right.x-forward.x*right.z,forward.x*right.y-forward.y*right.x};
+    }else emission_axes(forward,&right,&up);
+    const Point axes[]={right,up,forward};
+    return combat_launch_attached(name,owner,room,origin,axes);
+}
 static bool cosmetic_projectile(unsigned id){
     const Type *type=types+id;
     if(type->damage || type->count || type->impact || type->timed || type->drop[0] ||
@@ -642,10 +656,13 @@ void combat_tick(float dt,Effects *effects) {
         float previous_age=p->age;p->age+=dt;
         if(!p->exploding && !p->resting) {
             phase_events(p,0,previous_age*30,p->age*30,p->velocity,NULL,effects);
-            p->velocity.y-=9.81f*type->gravity*dt;
+            // Retail passes the level's gravity vector to every projectile;
+            // GravityMultiplier scales that vector, not Earth's gravity.
+            p->velocity.y-=game_gravity()*type->gravity*dt;
             float speed=length(p->velocity);
             RayPath ray={.room=p->room,.start=p->position,.direction=along((Point){0},p->velocity,1/fmaxf(.000001f,speed)),
-                .large=contact && !contact->small,.pierced=pierced[i],.geometry_only=contact?!contact->characters:type->damage<=0};
+                .large=contact && !contact->small,.pierced=pierced[i],.geometry_only=contact?!contact->characters:type->damage<=0,
+                .emitted=p->owner && !(director.def[p->owner].flags&4)};
             bool struck=cast_path(&ray,speed*dt,p->owner,type->damage,type->damage>0);
             p->velocity=along((Point){0},ray.direction,speed);p->room=ray.room;
             if(struck) {

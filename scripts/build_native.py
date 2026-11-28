@@ -42,7 +42,7 @@ subprocess.run([arm/'bin/arm-none-eabi-gcc',*flags,source/'main.c',source/'ui.c'
                 '-Wl,--gc-sections','-L'+str(sdk/'libctru/lib'),'-lcitro3d','-lctru','-lm','-o',elf],check=True)
 version=re.search(r'#define MP_VERSION "([^"\n]+)"',(source/'version.h').read_text())[1]
 smdh = build/'native.smdh'
-subprocess.run([sdk/'tools/bin/smdhtool','--create','Max Payne',f'ReMaxPayne {version} - Old/New 3DS',
-                'Max Payne 3DS',sdk/'libctru/default_icon.png',smdh],check=True)
+subprocess.run([sdk/'tools/bin/smdhtool','--create',f'MaxPayn3DS {locale.upper()}',f'MaxPayn3DS {version} - Old/New 3DS',
+                'MaxPayn3DS',sdk/'libctru/default_icon.png',smdh],check=True)
 subprocess.run([sdk/'tools/bin/3dsxtool',elf,elf.with_suffix('.3dsx'),'--smdh='+str(smdh),
                 '--romfs='+str(assets)],check=True)

@@ -104,7 +104,7 @@ bool campaign_nav_step(NavAgent *agent,Point *from,uint16_t *room,Point target,u
         Node n=nodes[next];target=n.pos;target.y-=1.f;
         if(n.room!=*room){
             if(!connected(*room,n.room)){agent->following=false;return false;}
-            if(director.controls && passage_guard){
+            if(passage_guard){
                 if(passage_guard(room,from,n.room,target,crouched,2.f*dt,yaw,&agent->portal_travel))return true;
                 agent->following=false;return false;
             }

@@ -157,6 +157,7 @@ static bool test_scripted_combat(void){
  const EntityState *junkie=director.state+id;
  director_activate_character(id);
  if(junkie->activated || junkie->hostile || strcmp(director_text(junkie->weapon),"empty"))return false;
+ visit("::wc::t_wc","t_activate",1);
  director_activate_character(opponent);
  if(junkie->aim!=opponent)return false;
  director_activate_character(id);
@@ -165,10 +166,23 @@ static bool test_scripted_combat(void){
  return junkie->aim==0;
 }
 
+static bool test_startroom_ambush(void){
+ unsigned first=director_find("::startroom::j1_dummy::junkie");
+ unsigned second=director_find("::startroom::j1_dummy2::junkie");
+ unsigned trigger=director_find("::startroom::j1_dummy::alert_trigger_j5");
+ if(first>=director.count || second>=director.count || trigger>=director.count)return false;
+ director_activate_character(first);director_activate_character(second);
+ if(director.state[first].activated || director.state[second].activated)return false;
+ Point hit;director_pose(trigger,&hit,NULL,NULL);
+ director_bullet(hit,hit,director.state[trigger].room,-1,10,0);
+ director_activate_character(first);director_activate_character(second);
+ return director.state[first].hostile && director.state[second].hostile;
+}
+
 int main(int argc,char **argv){
  if(argc!=4 && !(argc==5 && (!strcmp(argv[4],"--lose-escort") || !strcmp(argv[4],"--lockers") ||
                              !strcmp(argv[4],"--wounds") || !strcmp(argv[4],"--rats") ||
-                             !strcmp(argv[4],"--passive-rats") || !strcmp(argv[4],"--scripted-combat"))))return 2;
+                             !strcmp(argv[4],"--passive-rats") || !strcmp(argv[4],"--scripted-combat") || !strcmp(argv[4],"--ambush"))))return 2;
  root=argv[1];FILE *input=fopen(argv[3],"r");if(!input)return 3;
  if(!director_open(argv[2],record_tip,stderr))return 4;
  if(argc==5 && !strcmp(argv[4],"--wounds")){
@@ -199,6 +213,7 @@ int main(int argc,char **argv){
   else if(!strcmp(argv[4],"--rats"))passed=test_rats();
   else if(!strcmp(argv[4],"--passive-rats"))passed=test_passive_rats();
   else if(!strcmp(argv[4],"--scripted-combat"))passed=test_scripted_combat();
+  else if(!strcmp(argv[4],"--ambush"))passed=test_startroom_ambush();
   else {visit("::b::helper","death",1800);passed=director.reload;}
   campaign_nav_close();campaign_bounds_close();free(agents);free(support);director_close();
   return passed?0:9;

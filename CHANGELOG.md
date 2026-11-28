@@ -1,11 +1,35 @@
 # Changelog
 
-## Unreleased
+## 0.2.3 — 2026-11-29
+
+- Restored the quicksave row beside the pause heading at the top of the screen. Press **X** to quicksave or **Y** to quickload, tap either shortcut, or select it with the D-Pad and **A**. Quickload becomes available when a quicksave exists.
+- Restored the scripted wake-up for the ambush at the start of Part I, Chapter 6. The enemies wait for their alert cue before drawing weapons.
+- NPCs now walk across room boundaries during scripted camera shots, including the first gunman’s entrance in the prologue.
+- Reduced graphics memory use when turning toward groups of characters. NPCs share identical weapon textures with Max. If a required graphics allocation still fails, the game releases cached animation data in stages and streams those frames on demand.
+- Restored the original opening movies before the main menu. They play once per launch and can be skipped with a button or a tap.
+- Fixed the white patch that appeared on an extinguisher after a hit. The jet now runs for its authored duration, follows the nozzle, and deposits foam on the surfaces it hits. Scripted debris from other breakables also follows the emitter's orientation, clears its source mesh and uses the level's gravity.
+- Added stationary gyro calibration and an adjustable dead zone from 0 to 5 degrees per second in steps of 0.5. Both work in campaign and practice. The gyro controls have more space on the touch screen.
+- Fixed tilted pickups and weapons lying flat in racks. Corrected missing or mismapped surfaces when converting weapon, pickup and character models. Regenerate model assets when upgrading.
+- Kept weapon icons inside their touch-screen buttons during use and reload. Restored the intended size and lifetime of fire and smoke near walls.
+- Renamed the port **MaxPayn3DS** in the main menu and Homebrew Launcher. Existing save and settings paths are compatible.
+
+The extinguisher and startup movies were confirmed on a physical 3DS. Emulator checks also covered six extinguisher activations and 17 other breakable-object activations. The restored menu row was tested with simulated touch and button input in Russian and English. On a copy of a console quicksave, turning on the Chapter 6 stairs reproduced the level error in the previous build. The fix passed repeated camera sweeps with up to 12 characters on the draw list. In the prologue replay the gunman’s displacement on the doorway frame dropped from 1.025 m to 0.025 m. The campaign tests also cover the ambush trigger and 67 level transitions.
+
+## 0.2.2 — 2026-11-28
+
+Early-access Old 3DS animation-streaming and menu-navigation update.
+
+- Read ahead up to 16 animation frames per page on Old 3DS using a bounded 64-page cache, prepared after stage assets have loaded. Keep at least 4 MiB of linear memory free at allocation time and cap the optional pool at 2 MiB.
+- Reduce the cache to eight frames per page when memory is limited, with the original four-frame cache as fallback. New 3DS retains the original cache policy.
+- Evict the optional pool and retry when critical textures, geometry or the stereo target cannot allocate memory. Keep Max's resident movement animations available.
+- Record animation read counts, bytes read and cache size in the existing performance log for hardware comparisons.
 
 - Navigate touch-menu tiles by their on-screen positions with the D-Pad and Circle Pad, replacing the old linear list order. Preserve the selected column through full-width Continue/Resume tiles.
 - Skip unavailable entries, continue vertically across settings/save pages, and stop at the menu edges instead of wrapping unexpectedly.
 - Add directional hold-repeat while retaining faster numeric sensitivity adjustment and single-press toggles. Ignore conflicting diagonal stick edges.
 - Start on Continue when an autosave exists, otherwise New Game; keep left/right for changing selected settings and B for returning.
+
+Validation: on a deterministic workload using the original animation data, read requests fell from 1,338 to 234 with identical matrix checksums. This measures file access, not console FPS. Synthetic tests cover memory budgets, allocation failure, eviction and page ends; retail checks cover both Max models and all 362 animation clips. Hardware performance still needs comparison on the same save and camera route.
 
 ## 0.2.1 — 2026-11-28
 
