@@ -68,7 +68,7 @@ void director_activate_character(unsigned entity);
 void director_character_contacts(void);
 void director_pierce_prop(unsigned prop,unsigned owner,float damage);
 void director_bullet(Point start,Point impact,unsigned room,int prop,float damage,unsigned owner);
-void director_restore_corpses(void);
+void director_restore_poses(void);
 bool director_pose_started(unsigned entity);
 void director_resume_pose(unsigned entity,bool started);
 void director_set_health(unsigned id,float hp);

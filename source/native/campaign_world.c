@@ -630,6 +630,20 @@ PlatformContact campaign_standing_on(Point feet) {
     }
     return campaign_platform_contact(prop,feet);
 }
+PlatformContact campaign_actor_support(unsigned room,Point feet){
+    if(room==world.current)return campaign_standing_on(feet);
+    PlatformContact contact=campaign_remote_floor(room,feet);
+    if(room>=world.h.rooms || !world.rooms[room].guests || contact.prop>=0)return contact;
+    Hit hit;int prop;Point from=feet;from.y+=.15f;
+    if(!campaign_floor_trace(room,from,.30f,&hit,&prop) ||
+       prop<0 || hit.normal.y<=.62f || !remote_guest_face(hit.face))return contact;
+    for(const GuestMesh *g=world.rooms[room].guests;g;g=g->next){
+        if(g->owner!=world.prop_bounds[prop].room || !(g->props.bits[prop/32]&(1u<<(prop%32))))continue;
+        float placement[12];affine(placement,&g->placement);
+        return campaign_platform_placed(prop,feet,placement);
+    }
+    return contact;
+}
 static bool solid_overlaps(const Solid *s,Point lower,Point upper) {
     if(s->prop<0 || campaign_props[s->prop].hidden || !campaign_props[s->prop].solid) return false;
     Point lo=s->lo,hi=s->hi;
@@ -813,19 +827,33 @@ bool campaign_enter(unsigned room) {
     return true;
 }
 
-// World coordinates for gameplay stay in the player's room. Portal masks must
-// start in the room occupied by the camera at the far end of its boom.
-void campaign_camera_room(Point pivot,const Camera *cam,const bool *enabled){
+static const Aperture *ray_aperture(unsigned room,Point start,Point direction,float *limit,const bool *enabled);
+
+// The feet determine room ownership. A shoulder (or a near-plane corner) can
+// already be upstairs before the camera boom starts tracing horizontally.
+static const Aperture *camera_pivot_exit(const Point *feet,Point pivot,const bool *enabled){
+    if(!feet || !enabled)return NULL;
+    Point d={pivot.x-feet->x,pivot.y-feet->y,pivot.z-feet->z};
+    float end=1;
+    return ray_aperture(world.current,*feet,d,&end,enabled);
+}
+void campaign_camera_room(const Point *feet,Point pivot,const Camera *cam,const bool *enabled){
     unsigned path[2]={UINT32_MAX,UINT32_MAX},room=world.current;Point eye=cam->eye;
-    for(unsigned step=0;enabled && step<2;step++){
-        Point d={eye.x-pivot.x,eye.y-pivot.y,eye.z-pivot.z};float end=1;CampaignExit hit;
-        if(!campaign_ray_exit(room,pivot,d,&end,enabled,&hit))break;
-        const StageRoom *r=world.rooms+room;
-        for(unsigned i=0;i<r->info.exits;i++)if(r->openings[i].exit.id==hit.id){path[step]=i;break;}
+    unsigned step=0;
+    const Aperture *lift=camera_pivot_exit(feet,pivot,enabled);
+    if(lift){
+        path[step++]=(unsigned)(lift-world.rooms[room].openings);
+        pivot=apply(lift->exit.transform,pivot);eye=apply(lift->exit.transform,eye);room=lift->exit.room;
+    }
+    for(;enabled && step<2;step++){
+        Point d={eye.x-pivot.x,eye.y-pivot.y,eye.z-pivot.z};float end=1;
+        const Aperture *a=ray_aperture(room,pivot,d,&end,enabled);
+        if(!a)break;
+        path[step]=(unsigned)(a-world.rooms[room].openings);
         // Continue from just beyond this opening, in the next room's coordinate system.
         end=fminf(1,end+.0001f);
-        pivot=campaign_transform(&hit,(Point){pivot.x+d.x*end,pivot.y+d.y*end,pivot.z+d.z*end},false);
-        eye=campaign_transform(&hit,eye,false);room=hit.room;
+        pivot=apply(a->exit.transform,(Point){pivot.x+d.x*end,pivot.y+d.y*end,pivot.z+d.z*end});
+        eye=apply(a->exit.transform,eye);room=a->exit.room;
     }
     if(memcmp(path,world.camera_path,sizeof path))build_views(path);
 }
@@ -1422,11 +1450,11 @@ Point campaign_transform(const CampaignExit *exit,Point p,bool direction) {
     if(direction){q.x-=exit->transform[9];q.y-=exit->transform[10];q.z-=exit->transform[11];}
     return q;
 }
-bool campaign_ray_exit(unsigned room,Point start,Point direction,float *limit,const bool *enabled,CampaignExit *out) {
-    if(room>=world.h.rooms)return false;
+static const Aperture *ray_aperture(unsigned room,Point start,Point direction,float *limit,const bool *enabled){
+    if(room>=world.h.rooms)return NULL;
     StageRoom *r=world.rooms+room;
     const Aperture *openings=r->openings;
-    unsigned count=r->info.exits;bool found=false;
+    unsigned count=r->info.exits;const Aperture *found=NULL;
     for(unsigned i=0;i<count;i++){
         const Aperture *a=openings+i;Point n=a->exit.normal,o=a->verts[0];
         if(enabled && !enabled[a->exit.id])continue;
@@ -1435,11 +1463,32 @@ bool campaign_ray_exit(unsigned room,Point start,Point direction,float *limit,co
         float t=((o.x-start.x)*n.x+(o.y-start.y)*n.y+(o.z-start.z)*n.z)/dot;
         if(t<0 || t>=*limit)continue;
         Point at={start.x+t*direction.x,start.y+t*direction.y,start.z+t*direction.z};
-        if(inside_aperture(a,at)){*limit=t;*out=a->exit;found=true;}
+        if(inside_aperture(a,at)){*limit=t;found=a;}
     }
     return found;
 }
-static bool ray_solids(const StageRoom *r,const PropSet *guests,Point start,Point dir,float limit,unsigned mask,Hit *hit,int *prop,unsigned emitter){
+bool campaign_ray_exit(unsigned room,Point start,Point direction,float *limit,const bool *enabled,CampaignExit *out){
+    const Aperture *a=ray_aperture(room,start,direction,limit,enabled);
+    if(!a)return false;
+    *out=a->exit;return true;
+}
+bool campaign_actor_exit(unsigned room,Point feet,Point next,CampaignExit *out){
+    const StageRoom *r=world.rooms+room;bool found=false;float best=2;
+    for(unsigned j=0;j<r->info.exits;j++){
+        const Aperture *a=r->openings+j;Point n=a->exit.normal;
+        if(!director.exits[a->exit.id])continue;
+        Point from=feet,to=next,o=a->verts[0];float height=portal_body_height(n);
+        from.y+=height;to.y+=height;
+        if((to.x-o.x)*n.x+(to.y-o.y)*n.y+(to.z-o.z)*n.z>0)continue;
+        float t;
+        if((portal_departure(a->verts,a->indices,a->count,n,from,to,(Point){0},&t) ||
+            portal_floor_rim(a->verts,a->exit.points,n,from,to,&t)) && t<best){
+            *out=a->exit;best=t;found=true;
+        }
+    }
+    return found;
+}
+static bool ray_solids(const StageRoom *r,const PropSet *guests,Point start,Point dir,float limit,unsigned mask,Hit *hit,int *prop,unsigned emitter,bool floor_only){
     bool found=false;Point normal={0};unsigned face_id=UINT32_MAX;
     Point end={start.x+limit*dir.x,start.y+limit*dir.y,start.z+limit*dir.z};
     Point lo={fminf(start.x,end.x),fminf(start.y,end.y),fminf(start.z,end.z)};
@@ -1462,7 +1511,15 @@ static bool ray_solids(const StageRoom *r,const PropSet *guests,Point start,Poin
                 if(!((r->materials[face+k]>>4)&mask))continue;
                 Triangle v=t[k];
                 if(p && p->moved){v.a=apply(p->matrix,v.a);v.b=apply(p->matrix,v.b);v.c=apply(p->matrix,v.c);}
-                if(scene_triangle(&v,start,dir,&limit,&normal)){found=true;face_id=face+k;*prop=g->prop;}
+                float distance=limit;Point candidate;
+                if(!scene_triangle(&v,start,dir,&distance,&candidate))continue;
+                if(floor_only){
+                    float slope=v.normal_y;
+                    if(p && p->moved && (fabsf(p->matrix[1])+fabsf(p->matrix[7])+fabsf(p->matrix[4]-1)>.0001f))
+                        slope=fabsf(candidate.y)/fmaxf(.000001f,sqrtf(candidate.x*candidate.x+candidate.y*candidate.y+candidate.z*candidate.z));
+                    if(slope<=.62f)continue;
+                }
+                limit=distance;normal=candidate;found=true;face_id=face+k;*prop=g->prop;
             }
         }
     }
@@ -1483,17 +1540,17 @@ static bool emitted_face(unsigned face,void *context){
     int prop=campaign_hit_prop(face);
     return prop<0 || !director_emitter_prop(*(unsigned*)context,(unsigned)prop);
 }
-static bool ray_geometry_emitter(unsigned room,Point start,Point dir,float limit,unsigned mask,Hit *hit,int *prop,unsigned emitter) {
+static bool ray_geometry_emitter(unsigned room,Point start,Point dir,float limit,unsigned mask,Hit *hit,int *prop,unsigned emitter,bool floor_only) {
     *prop=-1;
     if(room==world.current){
-        bool found=emitter==DIRECTOR_NONE?scene_trace_mask(start,dir,limit,mask,hit):
+        bool found=floor_only?scene_floor_trace(start,limit,hit):emitter==DIRECTOR_NONE?scene_trace_mask(start,dir,limit,mask,hit):
             scene_trace_filtered(start,dir,limit,mask,hit,emitted_face,&emitter);
         if(!found)return false;
         *prop=campaign_hit_prop(hit->face);return true;
     }
     if(room>=world.h.rooms)return false;
     const StageRoom *r=world.rooms+room;
-    bool found=ray_solids(r,NULL,start,dir,limit,mask,hit,prop,emitter);
+    bool found=ray_solids(r,NULL,start,dir,limit,mask,hit,prop,emitter,floor_only);
     if(found)limit=hit->distance;
     for(const GuestMesh *g=r->guests;g;g=g->next){
         if(!g->props.count)continue;
@@ -1501,7 +1558,7 @@ static bool ray_geometry_emitter(unsigned room,Point start,Point dir,float limit
         Point local_start=start,local_dir=dir;
         map_ray(&inverse,&local_start,&local_dir);
         Hit local;int owner;
-        if(!ray_solids(world.rooms+g->owner,&g->props,local_start,local_dir,limit,mask,&local,&owner,emitter))continue;
+        if(!ray_solids(world.rooms+g->owner,&g->props,local_start,local_dir,limit,mask,&local,&owner,emitter,floor_only))continue;
         Point n=local.normal;
         Point normal={inverse.r[0].x*n.x+inverse.r[1].x*n.y+inverse.r[2].x*n.z,
                       inverse.r[0].y*n.x+inverse.r[1].y*n.y+inverse.r[2].y*n.z,
@@ -1516,7 +1573,7 @@ static bool ray_geometry_emitter(unsigned room,Point start,Point dir,float limit
     return found;
 }
 static bool ray_geometry(unsigned room,Point start,Point dir,float limit,unsigned mask,Hit *hit,int *prop){
-    return ray_geometry_emitter(room,start,dir,limit,mask,hit,prop,DIRECTOR_NONE);
+    return ray_geometry_emitter(room,start,dir,limit,mask,hit,prop,DIRECTOR_NONE,false);
 }
 // A penetrable prop can receive its script event while the damaging round continues.
 static void pierce_solids(const StageRoom *r,const PropSet *guests,Point start,Point dir,float limit,
@@ -1558,7 +1615,10 @@ bool campaign_ray_projectile(unsigned room,Point start,Point dir,float limit,boo
     return ray_geometry(room,start,dir,limit,large?SCENE_BIG_SHOT:SCENE_SHOT,hit,prop);
 }
 bool campaign_ray_emitted(unsigned emitter,unsigned room,Point start,Point dir,float limit,bool large,Hit *hit,int *prop){
-    return ray_geometry_emitter(room,start,dir,limit,large?SCENE_BIG_SHOT:SCENE_SHOT,hit,prop,emitter);
+    return ray_geometry_emitter(room,start,dir,limit,large?SCENE_BIG_SHOT:SCENE_SHOT,hit,prop,emitter,false);
+}
+bool campaign_floor_trace(unsigned room,Point from,float length,Hit *hit,int *prop){
+    return ray_geometry_emitter(room,from,(Point){0,-1,0},length,SCENE_BODY,hit,prop,DIRECTOR_NONE,true);
 }
 bool campaign_ray_wall(unsigned room,Point start,Point dir,float limit,Hit *hit,int *prop){
     return ray_geometry(room,start,dir,limit,SCENE_BODY,hit,prop);
@@ -1631,8 +1691,13 @@ bool campaign_sound_path(unsigned room,Point listener,unsigned source_room,Point
     if(!isfinite(best))return false;
     *distance=best;return true;
 }
-bool campaign_camera_trace(Point start,Point direction,float length,const bool *enabled,Hit *hit){
+bool campaign_camera_trace(const Point *feet,Point start,Point direction,float length,const bool *enabled,Hit *hit){
     unsigned room=world.current;
+    const Aperture *lift=camera_pivot_exit(feet,start,enabled);
+    if(lift){
+        start=apply(lift->exit.transform,start);
+        direction=campaign_transform(&lift->exit,direction,true);room=lift->exit.room;
+    }
     float travelled=0;
     for(unsigned depth=0;;depth++){
         float segment=length-travelled;
@@ -1694,7 +1759,7 @@ bool campaign_npc_passage(uint16_t *id,Point *position,unsigned destination,Poin
             // the doorway nearest this edge, independent of the exit order.
             Point center={(a->box.lo.x+a->box.hi.x)*.5f,(a->box.lo.y+a->box.hi.y)*.5f,
                           (a->box.lo.z+a->box.hi.z)*.5f};
-            float x=center.x-from.x,y=center.y-(from.y+.70f),z=center.z-from.z;
+            float x=center.x-from.x,y=center.y-(from.y+portal_body_height(a->exit.normal)),z=center.z-from.z;
             float len2=d.x*d.x+d.y*d.y+d.z*d.z;
             float t=len2>0?fminf(1,fmaxf(0,(x*d.x+y*d.y+z*d.z)/len2)):0;
             x-=t*d.x;y-=t*d.y;z-=t*d.z;
@@ -1708,7 +1773,7 @@ bool campaign_npc_passage(uint16_t *id,Point *position,unsigned destination,Poin
         *travel=length*fraction;
         if(hypotf(delta.x,delta.z)>.0001f)*yaw=atan2f(delta.x,delta.z);
         Point n=opening->exit.normal,o=opening->verts[0];
-        float side=(next.x-o.x)*n.x+(next.y+.70f-o.y)*n.y+(next.z-o.z)*n.z;
+        float side=(next.x-o.x)*n.x+(next.y+portal_body_height(n)-o.y)*n.y+(next.z-o.z)*n.z;
         if(fraction==1 || side<=0){
             next=campaign_transform(&opening->exit,next,false);
             *yaw+=atan2f(opening->exit.transform[6],opening->exit.transform[8]);
@@ -1720,7 +1785,7 @@ bool campaign_npc_passage(uint16_t *id,Point *position,unsigned destination,Poin
         const Aperture *a=r->openings+i;
         if(a->exit.room!=destination || !director.exits[a->exit.id])continue;
         Point goal=campaign_from_room_neighbour(room,i,target),n=a->exit.normal,o=a->verts[0];
-        Point start=from;start.y+=.70f;
+        Point start=from;start.y+=portal_body_height(n);
         Point delta={goal.x-from.x,goal.y-from.y,goal.z-from.z};
         float dot=n.x*delta.x+n.y*delta.y+n.z*delta.z;
         float distance=(o.x-start.x)*n.x+(o.y-start.y)*n.y+(o.z-start.z)*n.z;
@@ -1744,14 +1809,14 @@ bool campaign_npc_passage(uint16_t *id,Point *position,unsigned destination,Poin
                 next=body.position;
             }
         }else{
-            next.x-=n.x*.008f;next.z-=n.z*.008f;
+            next.x-=n.x*.008f;next.y-=n.y*.008f;next.z-=n.z*.008f;
             next=campaign_transform(&a->exit,next,false);
             *yaw+=atan2f(a->exit.transform[6],a->exit.transform[8]);
             *id=destination;
         }
         Point above=next;above.y+=.321f;
         Hit floor;int prop;
-        if(ray_geometry(*id,above,(Point){0,-1,0},.921f,SCENE_BODY,&floor,&prop) && floor.normal.y>.62f)
+        if(campaign_floor_trace(*id,above,.921f,&floor,&prop))
             next.y=floor.point.y;
         *position=next;return true;
     }
@@ -1767,14 +1832,32 @@ static bool doorway_panels_clear(const Aperture *a,const Player *p,Point previou
     body.position=apply(a->exit.transform,previous);target=apply(a->exit.transform,target);
     return panel_path_clear(a->exit.room,&body,target);
 }
+// Walking off a tread can exhaust the current room's floor on a frame with
+// zero vertical motion. Look through the opening for the next reachable step
+// before the player enters free fall. Deep shafts retain ordinary gravity.
+int campaign_step_down(const Player *p,Point previous,const bool *enabled){
+    const float margin=.005f;
+    Point start=p->position;start.y+=margin;
+    const Point down={0,-1,0};
+    float reach=SCENE_STEP_DOWN+margin,plane=reach;
+    const Aperture *a=ray_aperture(world.current,start,down,&plane,NULL);
+    if(!a || a->exit.normal.y<.5f || !enabled[a->exit.id])return -1;
+    Point lip=start;lip.y-=plane;
+    Point probe=apply(a->exit.transform,lip);probe.y+=margin;
+    Hit floor;int prop;
+    if(!campaign_floor_trace(a->exit.room,probe,reach-plane+margin,&floor,&prop) ||
+       !doorway_panels_clear(a,p,previous,plane*a->exit.normal.y))return -1;
+    return (int)(a-world.openings);
+}
 int campaign_crossing(Player *p,Point previous,Point wish,const bool *enabled) {
-    Point at=p->position;at.y+=.70f;
-    Point from=previous;from.y+=.70f;
     int first=-1;float nearest=INFINITY;bool jamb=false;
     for(unsigned i=0;i<world.info.exits;i++) {
         const Aperture *a=world.openings+i;Point n=a->exit.normal;
+        float pivot=portal_body_height(n);
+        Point at=p->position,from=previous;at.y+=pivot;from.y+=pivot;
         float fraction;
         bool center=portal_departure(a->verts,a->indices,a->count,n,from,at,wish,&fraction);
+        if(!center)center=portal_floor_rim(a->verts,a->exit.points,n,from,at,&fraction);
         bool clear=center;
         if(fabsf(n.y)<.5f && (center ||
            (at.x-a->verts[0].x)*n.x+(at.y-a->verts[0].y)*n.y+(at.z-a->verts[0].z)*n.z<-.025f)){
@@ -1801,6 +1884,7 @@ int campaign_crossing(Player *p,Point previous,Point wish,const bool *enabled) {
     }
     if(first<0)return -1;
     const Aperture *a=world.openings+first;Point n=a->exit.normal,o=a->verts[0];
+    Point at=p->position;at.y+=portal_body_height(n);
     float distance=(at.x-o.x)*n.x+(at.y-o.y)*n.y+(at.z-o.z)*n.z;
     // Disabled exits have no receiving BSP collision bound to the player. Treat
     // them as closed even during the gap between a panel and its scripted toggle.
@@ -1814,7 +1898,8 @@ void campaign_cross(Player *p,const CampaignExit *exit) {
     const Aperture *a=NULL;
     for(unsigned i=0;i<world.info.exits;i++)if(world.openings[i].exit.id==exit->id){a=world.openings+i;break;}
     if(a){
-        Point delta={p->position.x-a->verts[0].x,p->position.y+.70f-a->verts[0].y,p->position.z-a->verts[0].z};
+        float pivot=portal_body_height(exit->normal);
+        Point delta={p->position.x-a->verts[0].x,p->position.y+pivot-a->verts[0].y,p->position.z-a->verts[0].z};
         Point n=exit->normal;float inset=fmaxf(0,delta.x*n.x+delta.y*n.y+delta.z*n.z+.008f);
         p->position.x-=inset*n.x;p->position.y-=inset*n.y;p->position.z-=inset*n.z;
     }

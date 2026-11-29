@@ -58,6 +58,9 @@ bool portal_departure(const Point *vertices,const uint8_t *indices,unsigned coun
     float travel=after-before;
     if(travel>=-.00001f && toward>=-.00001f)return false;
     if(before<-.45f || (before<0 && after<-.45f))return false;
+    // On stacked floors a step toward the plane is not a transfer until the
+    // feet cross it. Door sill assistance only applies to wall openings.
+    if(fabsf(normal.y)>=.5f && (travel>=-.00001f || after>.0001f))return false;
     bool seam=after>.025f && toward<-.00001f && -travel<-.25f*toward;
     if(after>(seam?.32f:.025f))return false;
     // The endpoint can have left the polygon again during a diagonal/long step.
@@ -67,6 +70,31 @@ bool portal_departure(const Point *vertices,const uint8_t *indices,unsigned coun
               previous.z+t*(position.z-previous.z)};
     if(!portal_contains(vertices,indices,count,normal,at))return false;
     *fraction=t;return true;
+}
+
+float portal_body_height(Point normal){
+    // Floor portals divide the two walkable surfaces at the tread or ramp lip.
+    // Using the torso here makes the next floor active while still on the stairs.
+    return fabsf(normal.y)>=.5f?.005f:.70f;
+}
+bool portal_floor_rim(const Point *vertices,unsigned count,Point n,Point from,Point to,float *fraction){
+    if(n.y>=-.5f || to.y<=from.y)return false;
+    Point o=vertices[0],d={to.x-from.x,to.y-from.y,to.z-from.z};
+    float before=(from.x-o.x)*n.x+(from.y-o.y)*n.y+(from.z-o.z)*n.z;
+    float travel=d.x*n.x+d.y*n.y+d.z*n.z;
+    if(travel>=-.00001f || before<0 || before+travel>.0001f)return false;
+    float t=fminf(1,-before/travel),x=from.x+t*d.x,z=from.z+t*d.z;
+    // The supporting toe can be on a sloping slab even when the centre
+    // passes just outside the aperture. Use the capsule footprint at crossing.
+    for(unsigned j=0,k=count-1;j<count;k=j++){
+        Point u=vertices[k],v=vertices[j];
+        float ex=v.x-u.x,ez=v.z-u.z,length=ex*ex+ez*ez;
+        if(length<.000001f)continue;
+        float q=fminf(1,fmaxf(0,((x-u.x)*ex+(z-u.z)*ez)/length));
+        float dx=x-u.x-q*ex,dz=z-u.z-q*ez;
+        if(dx*dx+dz*dz<=.22f*.22f){*fraction=t;return true;}
+    }
+    return false;
 }
 
 bool portal_nearby(const Point *vertices,const uint8_t *indices,unsigned count,Point n,Point center){

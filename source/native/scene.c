@@ -1,5 +1,6 @@
 #include "scene.h"
 #include <math.h>
+#include <float.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -135,13 +136,33 @@ bool scene_trace_mask(Point start,Point dir,float length,unsigned mask,Hit *hit)
     return scene_trace_filtered(start,dir,length,mask,hit,NULL,NULL);
 }
 bool scene_trace(Point start,Point dir,float length,Hit *hit) {return scene_trace_mask(start,dir,length,SCENE_BODY,hit);}
+static bool walkable_face(unsigned face,void *context){
+    (void)context;
+    return triangles[face].normal_y>.62f;
+}
+bool scene_fell_outside(Point feet,Point last_ground){
+    if(feet.y>=last_ground.y-12.f)return false;
+    // A deep drop within the level still belongs to its landing and damage logic.
+    feet.y+=.06f;
+    Hit floor;
+    return !scene_trace_filtered(feet,(Point){0,-1,0},FLT_MAX,SCENE_BODY,&floor,walkable_face,NULL);
+}
+HorizontalVelocity scene_air_velocity(HorizontalVelocity takeoff,HorizontalVelocity input,float steering){
+    HorizontalVelocity velocity={takeoff.x+input.x*steering,takeoff.z+input.z*steering};
+    float limit=fmaxf(hypotf(takeoff.x,takeoff.z),steering),speed=hypotf(velocity.x,velocity.z);
+    if(speed>limit){velocity.x*=limit/speed;velocity.z*=limit/speed;}
+    return velocity;
+}
 bool scene_toggle_crouch(Player *p){
     Hit ceiling;Point head=p->position;head.y+=1.06f;
     if(p->crouched && scene_trace(head,(Point){0,1,0},.65f,&ceiling))return false;
     p->crouched=!p->crouched;return true;
 }
+bool scene_floor_trace(Point from,float length,Hit *hit){
+    return scene_trace_filtered(from,(Point){0,-1,0},length,SCENE_BODY,hit,walkable_face,NULL);
+}
 bool scene_ground(Point feet,Hit *hit) {
-    feet.y+=.12f;return scene_trace(feet,(Point){0,-1,0},.24f,hit) && hit->normal.y>.58f;
+    feet.y+=.12f;return scene_floor_trace(feet,.24f,hit);
 }
 
 /* Sweep the center and corners of the near plane along the camera arm. */
@@ -443,15 +464,15 @@ bool scene_wall_overlap(unsigned first,unsigned count,const Player *body,bool ai
     }
     return false;
 }
-static void try_step_lift(Player *body,float x,float z,bool airborne,bool *player_airborne,bool edge_step) {
+static bool try_step_lift(Player *body,float x,float z,bool airborne,bool *player_airborne,bool edge_step) {
     Point *p=&body->position;
-    float floor_y=-INFINITY;bool blocked=false;
+    float floor_y=-INFINITY,edge_floor=-INFINITY;bool blocked=false;
     float lo_x=fminf(x,p->x)-.22f,hi_x=fmaxf(x,p->x)+.22f;
     float lo_z=fminf(z,p->z)-.22f,hi_z=fmaxf(z,p->z)+.22f;
     for (unsigned group=0;group<block_count;group++) {
       const Bounds bnd=blocks[group];
       if (hi_x<bnd.low.x || lo_x>bnd.high.x || hi_z<bnd.low.z || lo_z>bnd.high.z ||
-          p->y+1.7f<bnd.low.y || p->y-.61f>bnd.high.y) continue;
+          p->y+1.7f<bnd.low.y || p->y-SCENE_STEP_DOWN-.01f>bnd.high.y) continue;
       unsigned end=(group+1)*BLOCK_SIZE;
       if (end>triangle_count) end=triangle_count;
       for (unsigned i=group*BLOCK_SIZE;i<end;i++) {
@@ -470,7 +491,8 @@ static void try_step_lift(Player *body,float x,float z,bool airborne,bool *playe
                 if(length>.00001f){toe_x+=dx*.22f/length;toe_z+=dz*.22f/length;}
             }
             float u=((toe_x-a.x)*cz-(toe_z-a.z)*cx)/det, v=(bx*(toe_z-a.z)-bz*(toe_x-a.x))/det;
-            if(!airborne && (u<0 || v<0 || u+v>1)){
+            bool edge=!airborne && (u<-.0001f || v<-.0001f || u+v>1.0001f);
+            if(edge){
                 // Support the capsule's footprint, not a single point between
                 // its feet. Otherwise the narrow platform/train sill gap drops
                 // Max onto the track before he can step into the open door.
@@ -488,7 +510,10 @@ static void try_step_lift(Player *body,float x,float z,bool airborne,bool *playe
             }
             if (u>=-.0001f && v>=-.0001f && u+v<=1.0001f) {
                 float y=a.y+u*(b.y-a.y)+v*(c.y-a.y);
-                if (y<=p->y+(airborne?.20f:.32f) && y>floor_y) floor_y=y;
+                if(y<=p->y+(airborne?.20f:.32f)){
+                    if(edge)edge_floor=fmaxf(edge_floor,y);
+                    else floor_y=fmaxf(floor_y,y);
+                }
             }
         } else if (fabsf(t->normal_y)<.62f) {
             if(scene_panel_blocks(t,body,(Point){x,p->y,z},airborne)){
@@ -498,6 +523,9 @@ static void try_step_lift(Player *body,float x,float z,bool airborne,bool *playe
         }
     }
     }
+    // On a continuous incline the centre gives the tread height. A neighbouring
+    // triangle's higher corner should only support the foot over a gap.
+    if(floor_y<p->y-SCENE_STEP_DOWN)floor_y=fmaxf(floor_y,edge_floor);
     if(blocked){
         // Resolve the rounded capsule's lower edge onto a nearby ledge. Treating
         // the airborne body as a flat cylinder blocks the 1.5 m training wall
@@ -511,11 +539,12 @@ static void try_step_lift(Player *body,float x,float z,bool airborne,bool *playe
                 if(fabsf(lifted.position.x-x)<.00001f && fabsf(lifted.position.z-z)<.00001f)*body=lifted;
             }
         }
-        return;
+        return false;
     }
     if (airborne) *p=(Point){x,p->y,z};
-    else if (floor_y>=p->y-.60f) *p=(Point){x,floor_y,z};
+    else if (floor_y>=p->y-SCENE_STEP_DOWN) {*p=(Point){x,floor_y,z};return true;}
     else if (player_airborne) { *player_airborne=true;*p=(Point){x,p->y,z}; }
+    return false;
 }
 
 static void try_step(Player *p,float x,float z,bool airborne,bool *state){try_step_lift(p,x,z,airborne,state,true);}
@@ -532,14 +561,56 @@ void room_move(Player *p,float dx,float dz) {
 // A portal may bisect a staircase. Resolve the receiving tread from above
 // within the same step-up and step-down limits as horizontal movement.
 bool scene_settle_step(Player *player,Jump *jump) {
-    Point from=player->position;from.y+=.321f;
-    Hit hit;
-    if(!scene_trace(from,(Point){0,-1,0},.921f,&hit) || hit.normal.y<=.62f)return false;
-    player->position.y=hit.point.y;*jump=(Jump){0};return true;
+    if(!try_step_lift(player,player->position.x,player->position.z,false,NULL,false))return false;
+    *jump=(Jump){0};return true;
 }
 
 void scene_move_player(Player *p,Jump *j,float dx,float dz,float dt,bool takeoff) {
     scene_move_gravity(p,j,dx,dz,dt,takeoff,14.f,8.25f);
+}
+static bool local_body_trace(unsigned room,Point start,Point direction,float length,Hit *hit){
+    (void)room;
+    if(direction.y<0)return scene_floor_trace(start,length,hit);
+    return scene_trace(start,direction,length,hit);
+}
+static void airborne_step(Player *p,Jump *j,float dx,float dz,float dt,float gravity,
+                          unsigned room,RoomBodyTrace remote_trace){
+    RoomBodyTrace trace=remote_trace?remote_trace:local_body_trace;
+    float dy=(j->velocity-.5f*gravity*dt)*dt;
+    j->velocity-=gravity*dt;
+    Hit hit;
+    if (dy>0) {
+        Point head=p->position;head.y+=p->crouched?1.06f:1.68f;
+        if (trace(room,head,(Point){0,1,0},dy+.02f,&hit)) {
+            dy=fmaxf(0,hit.distance-.02f);
+            j->velocity=0;
+        }
+        p->position.y+=dy;
+    }
+    if(remote_trace){p->position.x+=dx;p->position.z+=dz;}
+    else{
+        if(dx)try_step(p,p->position.x+dx,p->position.z,true,&j->airborne);
+        if(dz)try_step(p,p->position.x,p->position.z+dz,true,&j->airborne);
+    }
+    if (dy<=0) {
+        Point feet=p->position;feet.y+=.06f;
+        if (trace(room,feet,(Point){0,-1,0},.065f-dy,&hit) && hit.normal.y>.62f) {
+            p->position.y=hit.point.y;*j=(Jump){0};
+        } else p->position.y+=dy;
+    }
+}
+
+void scene_move_npc_grounded(Player *p,Jump *jump,float dx,float dz){
+    body_contact_count=0;
+    if(dx)try_step(p,p->position.x+dx,p->position.z,false,&jump->airborne);
+    if(dz)try_step(p,p->position.x,p->position.z+dz,jump->airborne,&jump->airborne);
+    body_contact_count=0;
+}
+void scene_move_npc_airborne(Player *p,Jump *j,float dx,float dz,float dt,float gravity,
+                             unsigned room,RoomBodyTrace remote_trace){
+    body_contact_count=0;
+    airborne_step(p,j,dx,dz,dt,gravity,room,remote_trace);
+    body_contact_count=0;
 }
 void scene_move_gravity(Player *p,Jump *j,float dx,float dz,float dt,bool takeoff,float gravity,float launch){
     body_contact_count=0;
@@ -551,23 +622,5 @@ void scene_move_gravity(Player *p,Jump *j,float dx,float dz,float dt,bool takeof
         return;
     }
     if (!j->airborne) { j->airborne=true;j->velocity=launch; }
-    float dy=(j->velocity-.5f*gravity*dt)*dt;
-    j->velocity-=gravity*dt;
-    Hit hit;
-    if (dy>0) {
-        Point head=p->position;head.y+=p->crouched?1.06f:1.68f;
-        if (scene_trace(head,(Point){0,1,0},dy+.02f,&hit)) {
-            dy=fmaxf(0,hit.distance-.02f);
-            j->velocity=0;
-        }
-        p->position.y+=dy;
-    }
-    if (dx) try_step(p,p->position.x+dx,p->position.z,true,&j->airborne);
-    if (dz) try_step(p,p->position.x,p->position.z+dz,true,&j->airborne);
-    if (dy<=0) {
-        Point feet=p->position;feet.y+=.06f;
-        if (scene_trace(feet,(Point){0,-1,0},.065f-dy,&hit) && hit.normal.y>.62f) {
-            p->position.y=hit.point.y;*j=(Jump){0};
-        } else p->position.y+=dy;
-    }
+    airborne_step(p,j,dx,dz,dt,gravity,0,NULL);
 }

@@ -119,7 +119,9 @@ def pack_player(read, encode_texture, dest, enemy=False, young=False, skin_model
                         bitmap=read('data/database/skins/sharedtextures/'+name)
                 else:
                     bitmap=read(texture_dir+name)
-                textures.append(encode_texture(Image.open(BytesIO(bitmap))))
+                image = Image.open(BytesIO(bitmap))
+                clothing = part == 0 and mat.casefold() in {'pants', 'upperbody', 'jacket'}
+                textures.append(encode_texture(image, max_size=512) if clothing else encode_texture(image))
                 parts.append(part)
             transforms = {}
             for mesh, src in zip(model.meshes, geom.meshes, strict=True):

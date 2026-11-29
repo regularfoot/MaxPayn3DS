@@ -28,22 +28,22 @@ int main(void){
     nodes[1]=(Node){.pos={1,1,0},.room=1,.count=1,.first=1};edges[0]=1;edges[1]=0;
     campaign_nav_guard(passage);
     NavAgent a={0};Point from={0},target={1,0,0};uint16_t room=0;float yaw=0;
-    assert(!campaign_nav_step(&a,&from,&room,target,1,.05f,0,&yaw,true));
+    assert(!campaign_nav_step(&a,&from,&room,target,1,.05f,.1f,0,&yaw,true));
     assert(calls==1 && room==0 && from.x==0 && !a.following);
     open_door=true;
-    assert(campaign_nav_step(&a,&from,&room,target,1,.05f,0,&yaw,true));
+    assert(campaign_nav_step(&a,&from,&room,target,1,.05f,.1f,0,&yaw,true));
     assert(calls==2 && room==0 && fabsf(from.x-.1f)<.0001f);
-    assert(campaign_nav_step(&a,&from,&room,target,1,.05f,0,&yaw,true));
-    assert(campaign_nav_step(&a,&from,&room,target,1,.05f,0,&yaw,true));
+    assert(campaign_nav_step(&a,&from,&room,target,1,.05f,.1f,0,&yaw,true));
+    assert(campaign_nav_step(&a,&from,&room,target,1,.05f,.1f,0,&yaw,true));
     assert(calls==4 && room==1 && fabsf(from.x-.3f)<.0001f && a.portal_travel>0);
-    assert(campaign_nav_step(&a,&from,&room,target,1,.05f,0,&yaw,true));
+    assert(campaign_nav_step(&a,&from,&room,target,1,.05f,.1f,0,&yaw,true));
     assert(fabsf(from.x-.4f)<.0001f && a.portal_travel==0);
     from=(Point){0};room=0;a=(NavAgent){0};director.controls=false;
-    assert(campaign_nav_step(&a,&from,&room,target,1,.05f,0,&yaw,true));
-    assert(calls==5 && room==0 && fabsf(from.x-.1f)<.0001f);
+    assert(campaign_nav_step(&a,&from,&room,target,1,.05f,.19f,0,&yaw,true));
+    assert(calls==5 && room==0 && fabsf(from.x-.19f)<.0001f);
     from=(Point){0};room=0;a=(NavAgent){0};director.controls=true;
     director.exits[0]=director.exits[1]=false;open_door=true;
-    assert(!campaign_nav_step(&a,&from,&room,target,1,.05f,0,&yaw,true));
+    assert(!campaign_nav_step(&a,&from,&room,target,1,.05f,.1f,0,&yaw,true));
     assert(calls==5 && room==0 && from.x==0);
     campaign_nav_close();
     // An enemy can be teleported/newly ordered while its previous target was
@@ -60,8 +60,8 @@ int main(void){
     for(unsigned i=0;i<sizeof commands/sizeof *commands;i++){
         a=(NavAgent){.next=1,.following=true,.goal_room=0};room=0;from=(Point){2,0,0};target=(Point){3,0,0};
         campaign_nav_event(&a,commands[i]);
-        assert(campaign_nav_step(&a,&from,&room,target,0,.05f,0,&yaw,false));
-        assert(from.x>2 && yaw>0); // Towards the new target, not the cached node behind him.
+        assert(campaign_nav_step(&a,&from,&room,target,0,.05f,.19f,0,&yaw,false));
+        assert(fabsf(from.x-2.19f)<.0001f && yaw>0); // Towards the new target, not the cached node behind him.
     }
     campaign_nav_close();
     puts("New script orders and teleports discard old routes even when the destination room is unchanged.");

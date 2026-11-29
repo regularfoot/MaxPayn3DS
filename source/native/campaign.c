@@ -71,8 +71,12 @@ typedef struct {
     float seconds,delay,dodge_remaining;
     uint16_t patrol[6];
     uint8_t face,default_weapon,patrol_count,waypoint,dodge,shoot_dodge;
+    Jump jump;
+    HorizontalVelocity air_velocity;
 } ActorExtra;
 static ActorExtra *visuals;
+static void start_npc_dodge(unsigned id,Clip direction,bool firing);
+static void launch_npc_dodge(unsigned id);
 static NavAgent *paths;
 static PlatformContact *platforms;
 static unsigned actor_ids[CAST_SLOTS];
@@ -206,6 +210,7 @@ static void action(unsigned id,const char *op,const char *const *args,unsigned c
     if(paths && id<director.count)campaign_nav_event(paths+id,op);
     if(visuals && id<director.count){
         ActorExtra *extra=visuals+id;
+        if(!strcmp(op,"c_teleport"))extra->jump=(Jump){0};
         if(!strcmp(op,"c_patrol") && count>1){
             extra->patrol_count=0;extra->waypoint=0;
             for(unsigned i=0;i+1<count && i<6;i++){
@@ -219,8 +224,8 @@ static void action(unsigned id,const char *op,const char *const *args,unsigned c
             extra->delay=0;extra->dodge_remaining=0;
             if(!strncmp(ai,"delay",5))extra->delay=strtof(ai+5,NULL)*(strstr(ai,"ms")?.001f:1);
             if(!strncmp(ai,"single",6)){
-                extra->dodge=strstr(ai,"left")?DODGE_LEFT:strstr(ai,"right")?DODGE_RIGHT:strstr(ai,"backward")?DODGE_BACKWARD:DODGE_FORWARD;
-                extra->dodge_remaining=actor_duration(extra->dodge);extra->shoot_dodge=strstr(ai,"shoot")!=NULL;
+                Clip direction=strstr(ai,"left")?DODGE_LEFT:strstr(ai,"right")?DODGE_RIGHT:strstr(ai,"backward")?DODGE_BACKWARD:DODGE_FORWARD;
+                if(id)start_npc_dodge(id,direction,strstr(ai,"shoot")!=NULL);
             }
         }
         if(!strcmp(op,"c_animatetexture") && count>=2 && !strcmp(args[0],"facetexture_id"))
@@ -345,6 +350,9 @@ static bool transfer_player(Player *p,Jump *jump,Camera *camera,Point *fall_refe
                             unsigned *physics_room,unsigned slot,bool settle,u64 *previous){
     CampaignExit exit=*campaign_exit(slot);campaign_cross(p,&exit);
     camera->offset=campaign_transform(&exit,camera->offset,true);
+    HorizontalVelocity air=visuals[0].air_velocity;
+    Point relative=campaign_transform(&exit,(Point){air.x,0,air.z},true);
+    visuals[0].air_velocity=(HorizontalVelocity){relative.x,relative.z};
     if(inventory.dodge_time>0){
         Point direction=campaign_transform(&exit,(Point){inventory.dodge_x,0,inventory.dodge_z},true);
         inventory.dodge_x=direction.x;inventory.dodge_z=direction.z;
@@ -379,10 +387,12 @@ static void log_room_timing(const char *stage,const RoomTiming *t) {
             (unsigned long long)cache.reads,(unsigned long long)cache.read_bytes,(unsigned long)cache.cache_bytes,cache.frames);
 }
 static bool camera_obstacle(Point start,Point dir,float length,Hit *hit){
-    return campaign_camera_trace(start,dir,length,director.exits,hit);
+    const EntityState *player=director.state;
+    const Point *feet=player->room==campaign_room_id()?&player->position:NULL;
+    return campaign_camera_trace(feet,start,dir,length,director.exits,hit);
 }
 static bool cinematic_obstacle(Point start,Point dir,float length,Hit *hit){
-    bool wall=camera_obstacle(start,dir,length,hit);
+    bool wall=campaign_camera_trace(NULL,start,dir,length,director.exits,hit);
     return combat_camera_blocked(start,dir,wall?hit->distance:length,hit) || wall;
 }
 static bool death_camera(void){
@@ -398,13 +408,14 @@ static Point death_camera_pivot(void){
 static bool local_cast(const Player *player,const Camera *camera,const Point *subject,Enemy render[],unsigned *count) {
     Point pivot=player->position;pivot.y+=player->crouched?.91f:1.42f;
     bool follow=(director.controls || director.state[0].dead || director.skip_death_view) && director.state[0].room==campaign_room_id();
+    const Point *feet=follow && (!death_camera() || director.skip_death_view)?&player->position:NULL;
     if(subject){pivot=*subject;follow=true;}
     // A DO camera retains its authored room while its animation can fly through
     // a portal. Resolve the eye from that camera's anchor, not Max's remote room.
     if(!follow && !director.controls && director.camera<director.count){
         pivot=director.def[director.camera].position;follow=true;
     }
-    campaign_camera_room(pivot,camera,follow?director.exits:NULL);
+    campaign_camera_room(feet,pivot,camera,follow?director.exits:NULL);
     campaign_update_moving_rooms();
     float distance[CAST_SLOTS];const char *names[CAST_SLOTS];unsigned n=0;
     for(unsigned i=1;i<director.count;i++) {
@@ -644,7 +655,13 @@ static void frame_message(unsigned id,const char *target,const char *op,const ch
         if(!e->dead && (id || !s->medicine || s->transient!=s->medicine))
             director_set_health(id,fminf(id?director.def[id].max_health:maximum_health(),e->hp+strtof(args[0],NULL)));
     }else if(!strcmp(op,"c_jump")){
-        if(!id && motion_jump && (pending_jump || inventory.dodge_time>0) && !motion_jump->airborne){motion_jump->velocity=strtof(args[0],NULL);motion_jump->airborne=true;pending_jump=0;}
+        Jump *jump=id?&visuals[id].jump:motion_jump;
+        bool jumping=id?visuals[id].dodge_remaining>0:(pending_jump || inventory.dodge_time>0);
+        float speed=strtof(args[0],NULL);
+        if(jump && jumping && !jump->airborne && speed>0 && isfinite(speed)){
+            *jump=(Jump){.velocity=speed,.airborne=true};
+            if(id)launch_npc_dodge(id);else pending_jump=0;
+        }
     }else if(!strcmp(op,"ws_hide"))s->hidden=on;
     else if(!strcmp(op,"ps_starteffect") && n && (!strcmp(target,weapon_targets[0]) || !strcmp(target,weapon_targets[1]))){
         // A cue addressed to a weapon uses its socket, and can fall on a
@@ -749,6 +766,45 @@ static void configure_motion(MotionStyle *s,unsigned id,int gun){
         if(!id && s->holstering){inventory.slow=false;hud_dirty=true;}
     }
 }
+static unsigned npc_dodge_clip(const MotionStyle *s,Clip direction,bool firing){
+    if(direction<DODGE_FORWARD || direction>DODGE_RIGHT)return 0;
+    unsigned index=direction-DODGE_FORWARD;
+    return firing?s->shoot_dive[index]:s->dive[index];
+}
+static Point dodge_step(Clip direction,float yaw,float distance){
+    float side=direction==DODGE_LEFT?-1:direction==DODGE_RIGHT?1:0;
+    float front=direction==DODGE_FORWARD?1:direction==DODGE_BACKWARD?-1:0;
+    float sn=sinf(yaw),cs=cosf(yaw);
+    return (Point){(side*cs+front*sn)*distance,0,(front*cs-side*sn)*distance};
+}
+static float npc_dodge_speed(unsigned id){
+    const ActorExtra *extra=visuals+id;
+    unsigned clip=npc_dodge_clip(styles+id,extra->dodge,extra->shoot_dodge);
+    float seconds=pose_bank_duration(clip),travel=pose_stride(clip);
+    return seconds>0 && travel>0?travel/seconds:3.4f;
+}
+static void launch_npc_dodge(unsigned id){
+    ActorExtra *extra=visuals+id;
+    const char *skin=director_text(director.def[id].model);
+    // The Xbox humanoid NPC skins have AirborneSpeed 1.5. Scripted stand-ins
+    // using Max's skins inherit his steering speed; the invisible skin has none.
+    float steering=!strcmp(skin,"invisible")?0:!strcmp(skin,"young_max_payne")?3.f:!strcmp(skin,"max_payne")?2.5f:1.5f;
+    Point velocity=dodge_step(extra->dodge,director.state[id].yaw,npc_dodge_speed(id)+steering);
+    extra->air_velocity=(HorizontalVelocity){velocity.x,velocity.z};
+}
+static void start_npc_dodge(unsigned id,Clip direction,bool firing){
+    ActorExtra *extra=visuals+id;
+    MotionStyle *s=styles+id;
+    configure_motion(s,id,find_gun(director_text(director.state[id].weapon)));
+    unsigned clip=npc_dodge_clip(s,direction,firing);
+    extra->dodge=direction;extra->shoot_dodge=firing;
+    extra->dodge_remaining=clip?pose_bank_duration(clip):actor_duration(direction);
+    if(!firing && attacking(actors[id].animation.action)){
+        actor_action(&actors[id].animation,IDLE);
+        s->cursor[1].clip=0;
+        s->weapon_cued[0]=s->weapon_cued[1]=false;
+    }
+}
 static void aiming_motion(unsigned slot,unsigned id,const Player *body,const Camera *view){
     const MotionStyle *s=styles+id;
     float sn=sinf(body->yaw),cs=cosf(body->yaw),y=body->crouched?.91f:id?1.35f:1.42f;
@@ -825,15 +881,19 @@ static void motion_timeline(MotionStyle *s,const Animation *a,unsigned gait,unsi
                 unsigned mode=restart?4:pose_transition_mode(clock->clip,clip);
                 if(a->gait==FALL)mode=4; // All original death entries have a zero transition time.
                 if(!layer && upper==lower && separated && !whole && !secondary && !a->scripted)mode=5;
-                animation_request(clock,source,mode,restart?fmaxf(0,supplied[layer]):0,pose_transition_rule(clip)->seconds,t->layer+1);
+                // A scripted pose can return mid-clip after a walk. Its frame
+                // messages have already advanced on the director's clock.
+                float start=(a->scripted || restart)?fmaxf(0,supplied[layer]):0;
+                animation_request(clock,source,mode,start,pose_transition_rule(clip)->seconds,t->layer+1);
                 if(layer==1 && (mode==2 || mode==3)){
                     s->cursor[0].clip=secondary?s->shoot_dive[0]:gait;
                     s->cursor[0].time=clock->current.time;
                 }
             }
-            float step=change && !layer && action==upper?0:delta[layer];
+            float step=change && (a->scripted || (!layer && action==upper))?0:delta[layer];
             if(a->scripted && !change){
-                step=supplied[layer]-t->input[layer];
+                // Also catch up a visual clock restored from an older checkpoint.
+                step=supplied[layer]-clock->current.time;
                 if(step<0 && pose_bank_loops(clip))step+=pose_bank_duration(clip)-pose_bank_loop_start(clip);
                 step=fmaxf(0,step);
             }
@@ -935,7 +995,8 @@ static void retail_motion(unsigned slot,unsigned id,const Animation *a,const Pla
     if(s->last_gait==JUMP && a->gait!=JUMP)event=s->land;
     if(s->last_gait>=DODGE_FORWARD && s->last_gait<=DODGE_RIGHT && a->gait!=s->last_gait){
         if(!id)s->dive_getup=dodge_animation_getup(dodge_animation_blend(atan2f(inventory.dodge_x,inventory.dodge_z),p->yaw).angle);
-        event=s->getup[id?s->last_gait-DODGE_FORWARD:s->dive_getup];
+        // Ordinary NPC rolls already contain their recovery frames.
+        if(!id || visuals[id].shoot_dodge)event=s->getup[id?s->last_gait-DODGE_FORWARD:s->dive_getup];
     }
     if(interaction==MOTION_USE)event=s->use;
     if(interaction==MOTION_MEDICINE)event=s->medicine;
@@ -1292,6 +1353,27 @@ void campaign_prepare_weapon_effects(unsigned visible,unsigned count){
     }
     for(unsigned id=0;id<director.count;id++)styles[id].weapon_effect[0]=styles[id].weapon_effect[1]=NULL;
 }
+static bool remote_body_trace(unsigned room,Point from,Point direction,float length,Hit *hit){
+    int prop;
+    if(direction.y<0)return campaign_floor_trace(room,from,length,hit,&prop);
+    return campaign_ray_wall(room,from,direction,length,hit,&prop);
+}
+// Navigation handles its own room changes. A physical roll, jump or moving
+// platform can also carry an actor through an opening between two waypoints.
+static bool cross_actor(unsigned id,Point from,Point *feet){
+    EntityState *actor=director.state+id;
+    if(from.x==feet->x && from.y==feet->y && from.z==feet->z)return false;
+    CampaignExit exit;
+    if(!campaign_actor_exit(actor->room,from,*feet,&exit))return false;
+    *feet=campaign_transform(&exit,*feet,false);
+    actor->room=exit.room;actor->yaw+=atan2f(exit.transform[6],exit.transform[8]);
+    paths[id].following=false;paths[id].next=-1;paths[id].remaining=0;
+    paths[id].platform_velocity=campaign_transform(&exit,paths[id].platform_velocity,true);
+    HorizontalVelocity v=visuals[id].air_velocity;
+    Point next=campaign_transform(&exit,(Point){v.x,0,v.z},true);
+    visuals[id].air_velocity=(HorizontalVelocity){next.x,next.z};
+    return true;
+}
 static void simulate_actors(Player *p,float dt) {
     for(unsigned i=1;i<director.count;i++) {
         const EntityDef *d=director.def+i;EntityState *st=director.state+i;
@@ -1304,6 +1386,25 @@ static void simulate_actors(Player *p,float dt) {
         equip_npc(i,gun);NpcAmmo *ammo=arsenals[i];
         actor->unarmed=gun<0;actor->animation.weapon=gun<0?BERETTA:guns[gun].pose;
         actor->animation.scripted=0;
+        ActorExtra *extra=visuals+i;
+        bool dodging=!st->dead && extra->dodge_remaining>0;
+        bool local=st->room==campaign_room_id();
+        if(!dodging && paths[i].released && !extra->jump.airborne){
+            Point above=st->position;above.y+=.321f;Hit floor;
+            if(!remote_body_trace(st->room,above,(Point){0,-1,0},.921f,&floor) || floor.normal.y<=.62f){
+                Point v=paths[i].platform_velocity;
+                extra->jump=(Jump){.velocity=v.y,.airborne=true};
+                extra->air_velocity=(HorizontalVelocity){v.x,v.z};
+            }
+        }
+        bool flying=extra->jump.airborne;
+        if(flying){
+            scene_move_npc_airborne(&actor->body,&extra->jump,extra->air_velocity.x*dt,extra->air_velocity.z*dt,dt,game_gravity(),st->room,local?NULL:remote_body_trace);
+            if(cross_actor(i,st->position,&actor->body.position)){
+                actor->body.yaw=st->yaw;local=st->room==campaign_room_id();
+            }
+            st->position=actor->body.position;
+        }
         if(st->dead){
             if(!st->loot_collected && combat_has_weapon_drops()){
                 Point hand=gun>=0?actor_attachment(&actor->body,&actor->animation,true):st->position;
@@ -1315,24 +1416,38 @@ static void simulate_actors(Player *p,float dt) {
         }
         configure_motion(styles+i,i,gun);
         const SkinRules *rules=styles[i].rules;
-        ActorExtra *extra=visuals+i;
         if(extra->delay>0){
             extra->delay=fmaxf(0,extra->delay-dt);
             Clip previous_action=actor->animation.action;bool loading=previous_action==RELOAD;
             actor_step(&actor->animation,IDLE,1,dt);
             finish_weapon_step(i,&actor->animation,previous_action);
+            if(!loading && actor->animation.action==IDLE){
+                actor->animation.scripted=st->custom_pose;
+                actor->animation.script_time=st->pose_seconds;
+            }
             if(loading && actor->animation.action!=RELOAD && gun>=0 && !pose_has_event(styles[i].reload,"c_reload"))refill_npc(ammo,gun);
             continue;
         }
-        bool dodging=extra->dodge_remaining>0;
         actor->body.crouched=!dodging && !strncmp(ai,"crouch",6);
         if(dodging){
-            float sideways=extra->dodge==DODGE_LEFT?-1:extra->dodge==DODGE_RIGHT?1:0;
-            float front=extra->dodge==DODGE_FORWARD?1:extra->dodge==DODGE_BACKWARD?-1:0;
-            float t=fminf(dt,extra->dodge_remaining),sn=sinf(st->yaw),cs=cosf(st->yaw);
-            Point shift={(sideways*cs+front*sn)*3.4f*t,0,(front*cs-sideways*sn)*3.4f*t};
-            if(st->room==campaign_room_id())room_move(&actor->body,shift.x,shift.z);
-            else{actor->body.position.x+=shift.x;actor->body.position.z+=shift.z;}
+            float t=fminf(dt,extra->dodge_remaining);
+            if(!flying){
+                Point shift=dodge_step(extra->dodge,st->yaw,npc_dodge_speed(i)*t);
+                if(local)scene_move_npc_grounded(&actor->body,&extra->jump,shift.x,shift.z);
+                else{
+                    actor->body.position.x+=shift.x;actor->body.position.z+=shift.z;
+                    Point above=actor->body.position;above.y+=.321f;Hit floor;
+                    if(remote_body_trace(st->room,above,(Point){0,-1,0},.921f,&floor) && floor.normal.y>.62f)
+                        actor->body.position.y=floor.point.y;
+                    else extra->jump.airborne=true;
+                }
+                if(extra->jump.airborne && t>0){
+                    Point carry=paths[i].platform_velocity;
+                    extra->air_velocity=(HorizontalVelocity){carry.x+shift.x/t,carry.z+shift.z/t};
+                    extra->jump.velocity=carry.y;
+                }
+                if(cross_actor(i,st->position,&actor->body.position))actor->body.yaw=st->yaw;
+            }
             st->position=actor->body.position;extra->dodge_remaining-=t;
         }
         if(extra->patrol_count && !st->hostile){
@@ -1371,6 +1486,8 @@ static void simulate_actors(Player *p,float dt) {
         }
         unsigned destination=st->target<director.count && !(extra->patrol_count && st->hostile)?st->target:st->hostile?victim:DIRECTOR_NONE;
         bool moving=false,melee=gun<0 || gun==BAT || gun==PIPE;
+        bool scripted_run=st->target>0 && st->target<director.count && st->pace>=1 &&
+                          !st->hostile && !extra->patrol_count && !styles[i].rat;
         if(destination<director.count) {
             EntityState *to=director.state+destination;
             Point target;director_pose(destination,&target,NULL,NULL);
@@ -1393,27 +1510,32 @@ static void simulate_actors(Player *p,float dt) {
                 }else if(merc || merc_def){
                     actor->body.crouched=true;
                     if(!styles[i].close_combat && actor->animation.action!=RELOAD){
-                        extra->dodge=i%2?DODGE_LEFT:DODGE_RIGHT;
-                        extra->dodge_remaining=actor_duration(extra->dodge);extra->shoot_dodge=false;
+                        start_npc_dodge(i,i%2?DODGE_LEFT:DODGE_RIGHT,false);
                     }
                 }
             }
             styles[i].close_combat=close || (styles[i].close_combat && !melee && distance<stop+1 && st->hostile);
-            if(!dodging && !paths[i].riding && (st->target<director.count || !strstr(ai,"static")) && (to->room!=st->room || distance>stop)) {
+            if(!dodging && !extra->jump.airborne && !paths[i].riding && (st->target<director.count || !strstr(ai,"static")) && (to->room!=st->room || distance>stop)) {
                 actor->body.crouched=false;
                 Point eye=st->position;eye.y+=styles[i].rat?.13f:1.3f;
                 Hit wall;float len=fmaxf(.001f,hypotf(distance,dy));
                 bool follow_nodes=!director.controls && st->target<director.count && distance>2.f;
+                float stride=2.f*pace;
+                if(scripted_run){
+                    unsigned run=styles[i].gait[RUN];
+                    float duration=pose_bank_duration(run),travel=pose_stride(run);
+                    if(duration>0 && travel>0)stride=pace*travel/duration;
+                }
                 bool direct=!follow_nodes && st->room==to->room && st->room==campaign_room_id() && fabsf(dy)<.7f &&
                     !scene_trace(eye,(Point){dx/len,dy/len,dz/len},len,&wall);
                 if(direct) {
-                    float step=fminf(2*pace,distance-stop)/fmaxf(.001f,distance);
+                    float step=fminf(stride,distance-stop)/fmaxf(.001f,distance);
                     room_move(&actor->body,dx*step,dz*step);
                     moving=hypotf(actor->body.position.x-st->position.x,actor->body.position.z-st->position.z)>.001f;
                     st->position=actor->body.position;
                     if(moving){st->yaw=atan2f(dx,dz);paths[i].following=false;}
                 }
-                if(!moving) moving=campaign_nav_step(paths+i,&st->position,&st->room,target,to->room,pace,campaign_room_id(),&st->yaw,actor->body.crouched);
+                if(!moving) moving=campaign_nav_step(paths+i,&st->position,&st->room,target,to->room,dt,stride,campaign_room_id(),&st->yaw,actor->body.crouched);
             }
         }
         if(moving)actor->body.crouched=false;
@@ -1478,8 +1600,8 @@ static void simulate_actors(Player *p,float dt) {
             styles[i].side_travel=dx*cs-dz*sn;
         }else if(moving)styles[i].forward_travel=paths[i].portal_travel;
         Clip previous_action=actor->animation.action;bool loading=previous_action==RELOAD;
-        actor_locomotion(&actor->animation,styles[i].forward_travel,styles[i].side_travel,
-                         actor->body.crouched,dodging?(Clip)extra->dodge:IDLE,dt);
+        actor_locomotion_style(&actor->animation,styles[i].forward_travel,styles[i].side_travel,
+                               actor->body.crouched,(dodging || flying)?(Clip)extra->dodge:IDLE,dt,scripted_run && moving);
         finish_weapon_step(i,&actor->animation,previous_action);
         if(loading && actor->animation.action!=RELOAD && gun>=0 && !pose_has_event(styles[i].reload,"c_reload"))refill_npc(ammo,gun);
     }
@@ -1511,7 +1633,8 @@ static void hud(bool reloading) {
     ui_end_update();
     hud_dirty=false;
 }
-enum { SAVE_TEXT_KEYS=13 };
+enum { SAVE_TEXT_KEYS=13, SAVE_AIR_MOTION=14 };
+_Static_assert(offsetof(ActorExtra,jump)==32,"version 7 NPC state layout");
 typedef struct {
     uint32_t version,count;
     Player player;Jump jump;Animation animation;Inventory inventory;
@@ -1624,8 +1747,12 @@ static void finish_autosave(void){
     async_save_finish();report_autosave();
 }
 static bool snapshot(bool background,unsigned slot,const char *stage,const Player *p,const Jump *jump,const Animation *a,float cooldown) {
-    size_t size=checkpoint_size()+sizeof(SaveJournal)+sizeof particle_sources+1+sizeof director.pause_remaining+sizeof(GameRun)+director.count*sizeof(ActorExtra)+arsenal_size()+playback_size()+bank_ambient_size();Checkpoint *c=calloc(1,size);if(!c) return false;
-    c->version=SAVE_TEXT_KEYS;c->count=director.count;c->player=*p;c->jump=*jump;c->animation=*a;c->inventory=inventory;
+    // Grounded snapshots retain the existing on-disk layout.
+    unsigned version=(jump->airborne || pending_jump)?SAVE_AIR_MOTION:SAVE_TEXT_KEYS;
+    for(unsigned i=1;i<director.count;i++)if(visuals[i].jump.airborne){version=SAVE_AIR_MOTION;break;}
+    size_t actor_bytes=version==SAVE_AIR_MOTION?sizeof(ActorExtra):offsetof(ActorExtra,jump);
+    size_t size=checkpoint_size()+sizeof(SaveJournal)+sizeof particle_sources+1+sizeof director.pause_remaining+sizeof(GameRun)+director.count*actor_bytes+arsenal_size()+playback_size()+bank_ambient_size();Checkpoint *c=calloc(1,size);if(!c) return false;
+    c->version=version;c->count=director.count;c->player=*p;c->jump=*jump;c->animation=*a;c->inventory=inventory;
     c->cooldown=cooldown;c->speed=director.speed;c->controls=director.controls;c->widescreen=director.widescreen;
     c->presentation=presentation;c->path=director.path;
     c->camera=director.camera;c->objective=director.objective;
@@ -1640,8 +1767,9 @@ static bool snapshot(bool background,unsigned slot,const char *stage,const Playe
     memcpy(extra+1,particle_sources,sizeof particle_sources);uint8_t *tail=(uint8_t*)(extra+1)+sizeof particle_sources;
     *tail=director.player_slow;memcpy(tail+1,director.pause_remaining,sizeof director.pause_remaining);
     memcpy(tail+1+sizeof director.pause_remaining,&game_run,sizeof game_run);
-    memcpy(tail+1+sizeof director.pause_remaining+sizeof game_run,visuals,director.count*sizeof(*visuals));
-    uint8_t *ammo=tail+1+sizeof director.pause_remaining+sizeof game_run+director.count*sizeof(*visuals);
+    uint8_t *saved_actors=tail+1+sizeof director.pause_remaining+sizeof game_run;
+    for(unsigned i=0;i<director.count;i++)memcpy(saved_actors+i*actor_bytes,visuals+i,actor_bytes);
+    uint8_t *ammo=saved_actors+director.count*actor_bytes;
     memcpy(ammo,npc_stock,arsenal_size());
     store_playback(ammo+arsenal_size());
     bank_store_ambient(ammo+arsenal_size()+playback_size());
@@ -1690,8 +1818,9 @@ static void restore_journal(const Journal *saved,unsigned version) {
     copy_text_key(journal_state.caption,size,localization_key_for_saved_text(saved->caption,size));
 }
 static bool restore_state(const SaveHeader *h,const Checkpoint *c,Player *p,Jump *j,Animation *a,float *cooldown) {
+    size_t actor_bytes=c->version>=SAVE_AIR_MOTION?sizeof(ActorExtra):offsetof(ActorExtra,jump);
     size_t fixed=checkpoint_size()+(c->version>=3?sizeof(SaveJournal):0)+(c->version>=4?sizeof particle_sources:0)+
-        (c->version>=5)+(c->version>=6?sizeof director.pause_remaining:0)+(c->version>=7?sizeof(GameRun)+director.count*sizeof(ActorExtra):0)+
+        (c->version>=5)+(c->version>=6?sizeof director.pause_remaining:0)+(c->version>=7?sizeof(GameRun)+director.count*actor_bytes:0)+
         (c->version>=8?arsenal_size():0);
     size_t playback=0;
     if(c->version>=11){
@@ -1700,7 +1829,7 @@ static bool restore_state(const SaveHeader *h,const Checkpoint *c,Player *p,Jump
         if(saved.reserved>CAST_SLOTS+1)return false;
         playback=playback_size_for(c->version,saved.reserved);fixed+=playback;
     }
-    if(!director_signature_matches(h->signature) || c->version<2 || c->version>SAVE_TEXT_KEYS || c->count!=director.count ||
+    if(!director_signature_matches(h->signature) || c->version<2 || c->version>SAVE_AIR_MOTION || c->count!=director.count ||
        (c->version>=8?h->bytes<fixed:h->bytes!=fixed) ||
        (c->version>=9 && (c->inventory.infinite_ammo>>GUNS)) || c->inventory.pills>8 || c->inventory.equipped< -1 || c->inventory.equipped>=GUNS || (!memchr(c->prompt[0],0,160) || !memchr(c->prompt[1],0,160) || !memchr(c->prompt[2],0,160)) ||
        (c->camera!=DIRECTOR_NONE && c->camera>=director.count) || !valid_animation(&c->animation) || !isfinite(c->speed) || !isfinite(c->cooldown) ||
@@ -1713,7 +1842,6 @@ static bool restore_state(const SaveHeader *h,const Checkpoint *c,Player *p,Jump
     // activation event when the script assigns the opponent.
     for(unsigned id=1;id<director.count;id++)
         if(director_needs_target(id))director.state[id].activated=false;
-    director_restore_corpses();
     memcpy(actors,st+c->count,c->count*sizeof(*actors));
     for(unsigned i=0;i<c->count;i++){
         if(!valid_animation(&actors[i].animation))return false;
@@ -1749,9 +1877,13 @@ static bool restore_state(const SaveHeader *h,const Checkpoint *c,Player *p,Jump
                     GameRun restored;memcpy(&restored,tail+1+sizeof director.pause_remaining,sizeof restored);
                     if(!game_run_valid(&restored))return false;
                     game_run=restored;
-                    memcpy(visuals,tail+1+sizeof director.pause_remaining+sizeof game_run,director.count*sizeof(*visuals));
+                    const uint8_t *saved=tail+1+sizeof director.pause_remaining+sizeof game_run;
                     for(unsigned i=0;i<director.count;i++){
-                        const ActorExtra *v=visuals+i;
+                        ActorExtra *v=visuals+i;*v=(ActorExtra){0};
+                        memcpy(v,saved+i*actor_bytes,actor_bytes);
+                        if(!isfinite(v->jump.velocity) || !isfinite(v->air_velocity.x) || !isfinite(v->air_velocity.z) ||
+                           ((v->dodge_remaining>0 || v->jump.airborne) &&
+                           (v->dodge<DODGE_FORWARD || v->dodge>DODGE_RIGHT)))return false;
                         if(!isfinite(v->seconds) || !isfinite(v->delay) || !isfinite(v->dodge_remaining) ||
                            v->seconds<0 || v->face>2 || v->default_weapon>1 || v->dodge>=CLIP_COUNT ||
                            v->patrol_count>6 || (v->patrol_count && v->waypoint>=v->patrol_count))return false;
@@ -1777,6 +1909,7 @@ static bool restore_state(const SaveHeader *h,const Checkpoint *c,Player *p,Jump
     // Retail scripts only grant the player infinite ammo for the bat and pipe.
     // Older saves recorded a single flag even when a different weapon was drawn.
     if(c->version<9)inventory.infinite_ammo=0;
+    director_restore_poses();
     return enter(director.state[0].room);
 }
 static void restart_frame_clock(APT_HookType event,void *context){
@@ -1838,6 +1971,7 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
     player_crouched=p.crouched;
     if(saved && log_file){fprintf(log_file,"LOAD stage=%s room=%u\n",stage,player->room);fflush(log_file);}
     if(!saved) director.autosave=true;
+    float air_steering=!strcmp(director_text(director.def[0].model),"young_max_payne")?3.f:2.5f;
     Point fall_reference=p.position;
     unsigned physics_room=player->room;
     if(!jump.airborne && physics_room==campaign_room_id())remember_ground(&ground_anchor,&p);
@@ -1930,6 +2064,7 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
         }
         if(physics_room!=player->room){
             physics_room=player->room;jump=(Jump){0};fall_reference=player->position;
+            visuals[0].air_velocity=(HorizontalVelocity){0};
         }
         p.position=player->position;p.yaw=player->yaw;
         bool player_input=!player->dead && director.controls && player->room==view_room && !death_camera();
@@ -2171,16 +2306,22 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
             if(p.crouched && hypotf(x,z)>.04f)scene_toggle_crouch(&p);
             if(player_crouched!=p.crouched){player_crouched=p.crouched;hud_dirty=true;}
             configure_motion(styles,0,inventory.equipped);
-            float speed=p.crouched?0:player_run_speed(styles,z,x,dt);
-            // The original Max skins specify AirborneSpeed=2.5 m/s for steering.
-            if(jump.airborne && inventory.dodge_time<=0)speed=2.5f;
-            if(inventory.dodge_time>0) {
+            bool diving=inventory.dodge_time>0;
+            bool record_takeoff=(!jump.airborne && !pending_jump) || diving;
+            HorizontalVelocity velocity;
+            if(diving) {
                 jump_pressed=false;
                 vx=inventory.dodge_x;vz=inventory.dodge_z;
                 unsigned clip=styles[0].shoot_dive[styles[0].dive_direction];
                 float duration=pose_bank_duration(clip),distance=pose_stride(clip);
-                speed=(duration>0 && distance>0)?distance/duration:4.5f;
+                float speed=(duration>0 && distance>0)?distance/duration:4.5f;
+                velocity=(HorizontalVelocity){vx*speed,vz*speed};
                 inventory.dodge_time=fmaxf(0,inventory.dodge_time-dt);
+            }else if(jump.airborne){
+                velocity=scene_air_velocity(visuals[0].air_velocity,(HorizontalVelocity){vx,vz},air_steering);
+            }else{
+                float speed=p.crouched?0:player_run_speed(styles,z,x,dt);
+                velocity=(HorizontalVelocity){vx*speed,vz*speed};
             }
             Point feet=p.position;bool airborne=jump.airborne;float impact_speed=-jump.velocity+game_gravity()*dt;
             bool takeoff=jump_pressed && !p.crouched && !airborne && !pending_jump;
@@ -2192,32 +2333,53 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
                 if(pose_has_event(clip,"c_jump")){pending_jump=clip;takeoff=false;}
             }
             Jump before_step=jump;
-            scene_move_gravity(&p,&jump,vx*speed*dt,vz*speed*dt,dt,takeoff,game_gravity(),7.5f);
-            int crossing=campaign_crossing(&p,feet,(Point){vx*speed*dt,0,vz*speed*dt},director.exits);
+            scene_move_gravity(&p,&jump,velocity.x*dt,velocity.z*dt,dt,takeoff,game_gravity(),7.5f);
+            int crossing=campaign_crossing(&p,feet,(Point){velocity.x*dt,0,velocity.z*dt},director.exits);
+            if(crossing==-1 && !airborne && !jump_pressed && jump.airborne)
+                crossing=campaign_step_down(&p,feet,director.exits);
             if(crossing==CAMPAIGN_CROSS_BLOCKED){
                 // Re-evaluate the vertical step over the source floor. The rejected
                 // destination can lie outside this room's BSP floor triangles.
                 p.position=feet;jump=before_step;
                 scene_move_gravity(&p,&jump,0,0,dt,takeoff,game_gravity(),7.5f);
             }
-            if(airborne!=jump.airborne)bank_sound(0,"characters",jump.airborne?"jump_medium":"land_lowheight");
-            if(airborne && !jump.airborne && impact_speed>15)director_hit(0,.01f*maximum_health()*powf(impact_speed-10,2.1f));
+            bool landed=airborne && !jump.airborne;
+            int landing_prop=-1;
+            if(landed){
+                Hit floor;
+                if(scene_ground(p.position,&floor))landing_prop=campaign_hit_prop(floor.face);
+            }
             float dx=p.position.x-feet.x,dz=p.position.z-feet.z;
+            if(record_takeoff && dt>0)visuals[0].air_velocity=(HorizontalVelocity){dx/dt,dz/dt};
             forward_travel=dx*si+dz*co;side_travel=dx*co-dz*si;
             if(crossing>=0 && !(ok=transfer_player(&p,&jump,&camera,&fall_reference,&physics_room,
                                                    crossing,!airborne && !jump_pressed,&previous)))break;
-            if(!jump.airborne){
-                fall_reference=p.position;remember_ground(&ground_anchor,&p);
-            }else if(p.position.y<fall_reference.y-12.f){
+            if(!airborne && jump.airborne)bank_sound(0,"characters","jump_medium");
+            if(jump.airborne && scene_fell_outside(p.position,fall_reference)){
                 u64 start=svcGetSystemTick();
                 if(campaign_room_id()!=ground_anchor.room && !(ok=enter(ground_anchor.room)))break;
                 previous+=svcGetSystemTick()-start;physics_room=ground_anchor.room;
                 if(log_file)fprintf(log_file,"RECOVERY fall room=%u\n",physics_room);
                 p.position=fall_reference=ground_anchor.feet;jump=(Jump){0};camera=(Camera){0};
                 pending_jump=0;inventory.dodge_time=0;forward_travel=side_travel=0;
+                visuals[0].air_velocity=(HorizontalVelocity){0};
             }
             player_listener(campaign_room_id(),&p);
             used_object=director_player(&p,campaign_room_id(),down&KEY_A);
+            if(landed && player->room==campaign_room_id() && player->position.x==p.position.x &&
+               player->position.y==p.position.y && player->position.z==p.position.z){
+                // A scripted contact volume can remove its own collision as Max
+                // enters it. Continue the descent until he hits a lasting surface.
+                if(landing_prop>=0 && (campaign_props[landing_prop].hidden || !campaign_props[landing_prop].solid)){
+                    jump=(Jump){.velocity=-impact_speed,.airborne=true};
+                }else{
+                    bank_sound(0,"characters","land_lowheight");
+                    if(impact_speed>15)director_hit(0,.01f*maximum_health()*powf(impact_speed-10,2.1f));
+                }
+            }
+            if(!jump.airborne){
+                fall_reference=p.position;remember_ground(&ground_anchor,&p);
+            }
             if(used_object && interaction==MOTION_NONE)interaction=MOTION_USE;
             for(unsigned i=1;i<director.count;i++) {
                 const EntityDef *d=director.def+i;EntityState *e=director.state+i;
@@ -2268,8 +2430,8 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
         Point before=player->position;
         for(unsigned i=1;i<director.count;i++) {
             EntityState *e=director.state+i;platforms[i].prop=-1;
-            if((director.def[i].flags&4) && e->enabled && !e->dead)
-                platforms[i]=e->room==campaign_room_id()?campaign_standing_on(e->position):campaign_remote_floor(e->room,e->position);
+            if((director.def[i].flags&4) && e->enabled && !e->dead && !visuals[i].jump.airborne)
+                platforms[i]=campaign_actor_support(e->room,e->position);
         }
         bool hud_before=presentation_value(presentation.visibility)>=.5f;
         presentation_tick(real);director_camera_tick(real);
@@ -2293,7 +2455,15 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
             EntityState *e=director.state+i;
             Point before_ride=e->position;
             campaign_ride(platforms[i],&e->position);
-            paths[i].riding=fabsf(before_ride.y-e->position.y)+fabsf(before_ride.x-e->position.x)+fabsf(before_ride.z-e->position.z)>.0001f;
+            Point ride={e->position.x-before_ride.x,e->position.y-before_ride.y,e->position.z-before_ride.z};
+            NavAgent *path=paths+i;
+            bool moved=fabsf(ride.x)+fabsf(ride.y)+fabsf(ride.z)>.0001f;
+            path->released=path->riding && platforms[i].prop<0 && !visuals[i].jump.airborne;
+            path->riding=moved;
+            if(moved && dt>0){
+                path->platform_velocity=(Point){ride.x/dt,ride.y/dt,ride.z/dt};
+                cross_actor(i,before_ride,&e->position);
+            }else if(!path->released)path->platform_velocity=(Point){0};
         }
         if(director.collision_dirty){if(!(ok=campaign_collision())) break;director.collision_dirty=false;}
         if(player->dead || director_view_room()!=campaign_room_id()) continue;

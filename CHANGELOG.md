@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.4 — 2026-11-29
+
+- Max keeps his footing when stepping from a landing onto descending stairs and when crossing seams on sloped rubble. Stepping off a ledge with no reachable floor still starts a fall.
+- Fixed rooms disappearing as the camera crosses a landing between floors. The camera and renderer now follow the room boundaries from Max's feet to the camera.
+- Fixed Max and Vinnie's jumps in the train chase. They carry the train's motion into the jump, cross into the destination room, and land on the platform before control returns.
+- Scripted characters keep their pose during timed pauses, including Horst and the escorted scientist. Max's double updates his grip when his weapon changes and when an older save is loaded.
+- The converter preserves more of the original detail in character clothing. The runtime loads textures up to 256 pixels per side on Old 3DS and 512 on New 3DS, with a smaller size available when memory is tight. Rebuild the character assets from your Xbox disc using the [upgrade instructions](README.md#build-and-install).
+
+Azahar checks covered both stair flights, the broken-wall ramp and the train chase. The campaign regression checks covered all 67 level transitions. Physical-console confirmation of the latest stair and room-visibility fixes is pending.
+
 ## 0.2.3 — 2026-11-29
 
 - Restored the quicksave row beside the pause heading at the top of the screen. Press **X** to quicksave or **Y** to quickload, tap either shortcut, or select it with the D-Pad and **A**. Quickload becomes available when a quicksave exists.

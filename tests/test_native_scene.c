@@ -6,6 +6,31 @@
 #include <stdio.h>
 #include <string.h>
 
+// A running jump retains its launch speed, including when the stick is released.
+static void test_air_control_and_void(void){
+    HorizontalVelocity run={0,5.25f},forward={0,1};
+    HorizontalVelocity air=scene_air_velocity(run,forward,2.5f);
+    assert(fabsf(air.z-5.25f)<.0001f);
+    air=scene_air_velocity(run,(HorizontalVelocity){0},2.5f);
+    assert(air.x==0 && air.z==run.z);
+    air=scene_air_velocity(run,(HorizontalVelocity){1,0},2.5f);
+    assert(air.x>0 && air.z>0 && hypotf(air.x,air.z)<=5.251f);
+    air=scene_air_velocity((HorizontalVelocity){0},forward,2.5f);
+    assert(air.x==0 && air.z==2.5f);
+    const Triangle floors[]={
+        {{-3,-25,-3},{0,-25,3},{3,-25,-3},1},
+        {{-3,-21,-3},{0,-21,3},{3,-21,-3},1}
+    };
+    const uint8_t masks[]={SCENE_BODY,SCENE_SHOT};
+    assert(scene_open_masks(floors,2,masks));
+    Point roof={0,0,0};
+    assert(!scene_fell_outside((Point){0,-13,0},roof));
+    assert(scene_fell_outside((Point){4,-13,0},roof));
+    assert(!scene_fell_outside((Point){4,-11,0},roof));
+    assert(scene_fell_outside((Point){0,-26,0},roof));
+    scene_close();
+}
+
 static bool skip_source(unsigned face,void *context){return face!=*(unsigned*)context;}
 static void test_emitter_collision(void){
     // Rejecting a source mesh must not shorten the ray or hide another wall
@@ -248,6 +273,10 @@ static void test_portal_departure(void){
     Point hole[4];for(unsigned i=0;i<4;i++)hole[i]=(Point){opening[i].x,0,opening[i].y};
     n=(Point){0,1,0};count=portal_triangles(hole,4,n,indices);
     assert(portal_departure(hole,indices,count,n,(Point){0,.1f,0},(Point){0,-.1f,0},(Point){0},&fraction));
+    assert(!portal_departure(hole,indices,count,n,(Point){0,.06f,0},(Point){0,.015f,0},(Point){0},&fraction));
+    Point lower={0,-1,0};
+    assert(portal_floor_rim(hole,4,lower,(Point){1.12f,-.1f,0},(Point){1.12f,.1f,0},&fraction));
+    assert(!portal_floor_rim(hole,4,lower,(Point){1.3f,-.1f,0},(Point){1.3f,.1f,0},&fraction));
 }
 static void test_stair_portal(void) {
     // The opening has recessed lower corners on either side of the central stair.
@@ -268,6 +297,29 @@ static void test_stair_portal(void) {
     assert(scene_settle_step(&p,&jump) && !jump.airborne && fabsf(p.position.y-.24f)<.001f);
     p.position=(Point){0,-1,1};assert(!scene_settle_step(&p,&jump));
     p.position=(Point){0,.55f,1};assert(scene_settle_step(&p,&jump) && fabsf(p.position.y-.24f)<.001f);
+    p.position=(Point){0,.25f,-.15f};assert(scene_settle_step(&p,&jump) && fabsf(p.position.y-.24f)<.001f);
+    p.position=(Point){0,.25f,-.30f};assert(!scene_settle_step(&p,&jump));
+    scene_close();
+    // A continuous incline split along a diagonal must have the same height
+    // on either side of the seam, even with a higher edge within foot radius.
+    Triangle slope[]={
+        {.a={0,0,0},.b={1,.5f,0},.c={1,.5f,1},.normal_y=.8944f},
+        {.a={0,0,0},.b={1,.5f,1},.c={0,0,1},.normal_y=.8944f}
+    };
+    assert(scene_open(slope,2));p.position=(Point){.4f,.2f,.5f};
+    for(unsigned i=0;i<10;i++){
+        scene_move_player(&p,&jump,.02f,0,1.f/60,false);
+        assert(!jump.airborne && fabsf(p.position.y-.5f*p.position.x)<.0001f);
+    }
+    scene_close();
+    // A ray from inside a staircase may see the underside of the landing.
+    // Only the authored upward face can support a falling actor.
+    Triangle pair[]={tread,tread};pair[1].normal_y=-1;
+    pair[1].a.y=pair[1].b.y=pair[1].c.y=.52f;
+    assert(scene_open(pair,2));Hit floor;
+    assert(scene_floor_trace((Point){0,.6f,1},1,&floor) && fabsf(floor.point.y-.24f)<.001f);
+    p.position=(Point){0,.24f,-.2f};jump=(Jump){0};
+    scene_move_npc_grounded(&p,&jump,0,-.2f);assert(jump.airborne && p.position.z<-.39f);
     scene_close();
 }
 static bool door_jamb(Point start,Point dir,float length,Hit *hit){
@@ -315,6 +367,10 @@ static void test_death_camera(void){
     assert(!scene_death_camera(&track,center,boxed_camera));
     scene_close();
 }
+static bool other_room_floor(unsigned room,Point origin,Point direction,float length,Hit *hit){
+    assert(room==13);
+    return scene_trace(origin,direction,length,hit);
+}
 static void test_jump_height(void){
     const float gravity[]={10,15,20},impulses[]={7.5f,4.5f,3.f};
     Triangle floor={.a={-4,0,-4},.b={4,0,-4},.c={0,0,4},.normal_y=1};
@@ -329,6 +385,15 @@ static void test_jump_height(void){
             assert(fabsf(apex-impulses[v]*impulses[v]/(2*gravity[g]))<.003f);
             assert(!j.airborne && fabsf(p.position.y)<.0001f);
         }
+    }
+    // Gognitti's frame-10 impulse must clear the ground, including off-camera.
+    for(unsigned remote=0;remote<2;remote++){
+        Player p={0};Jump j={.airborne=true,.velocity=6};float apex=0;
+        for(unsigned frame=0;frame<60 && j.airborne;frame++){
+            scene_move_npc_airborne(&p,&j,.01f,0,1.f/60,20,13,remote?other_room_floor:NULL);
+            apex=fmaxf(apex,p.position.y);
+        }
+        assert(fabsf(apex-.9f)<.003f && !j.airborne && fabsf(p.position.y)<.0001f && p.position.x>.3f);
     }
     scene_close();
 }
@@ -360,6 +425,7 @@ static void test_wall_seam(void){
 }
 
 int main(void) {
+    test_air_control_and_void();
     test_emitter_collision();
     test_wall_seam();
     test_portal_departure();

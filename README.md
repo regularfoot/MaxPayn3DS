@@ -1,8 +1,6 @@
 # MaxPayn3DS
 
-![Max Payne fires two Berettas during a shoot-dodge on the upper screen of a Nintendo 3DS, with the port's touch-screen HUD below.](docs/maxpayn3ds-poster.png)
-
-**MaxPayn3DS** is a fan-made native Max Payne port for **Old 3DS and New 3DS**, playable through the Homebrew Launcher. Version **0.2.3** restores the opening movies and the quicksave row in the pause menu. It also corrects the prologue gunman’s entrance, the timing of the Chapter 6 ambush, extinguisher foam and weapon models. Gyro aiming now supports calibration and an adjustable dead zone. [Full changelog](CHANGELOG.md)
+**MaxPayn3DS** is a fan-made native Max Payne port for **Old 3DS and New 3DS**, playable through the Homebrew Launcher. Version **0.2.4** fixes Max's footing on stairs and rubble, rooms disappearing at landings, and Max and Vinnie's jumps during the train chase. It also restores scripted character poses and more detail in clothing textures. [Full changelog](CHANGELOG.md)
 
 This project is intended for personal use with data from your own copy of Max Payne for Xbox. Build locally from your supported PAL or NTSC disc image. Keep the resulting game data and 3DSX for your own use.
 
@@ -90,7 +88,7 @@ python3 scripts/pack_ui.py game build/native-assets
 make native-full
 ```
 
-When updating from 0.2.2 or earlier, regenerate the model data to get the weapon and pickup fixes. Run `python3 scripts/pack_native.py game build/native-assets` and `make campaign-assets` before `make native-full`. If your build uses two voice languages, pass the same voice-disc options described below. Existing save slots and settings are compatible.
+When updating from 0.2.3 or earlier, regenerate the character assets to include the higher-resolution clothing from your Xbox disc. Run `python3 scripts/pack_native.py game build/native-assets` and `make campaign-assets` before `make native-full`. If your build uses two voice languages, pass the same voice-disc options described below. You can keep your existing saves and settings.
 
 Adding a second voice language also requires the optional conversion below.
 
@@ -110,6 +108,8 @@ If your disc has English objective strings but you use a Russian interface, an o
 The second source must also be your own extracted Xbox copy. The voice packer converts its sound definitions and comic narration locally, adds language-marked audio variants, and deduplicates identical PCM data. No voice recordings, game tables, comics, or converted game data are supplied by this repository. For an English base with optional Russian speech, use `MP_LANG=en` and `VOICE_LANGUAGE=ru` with your Russian disc as `VOICE_DISC`. Re-run asset preparation when adding or changing a second voice source.
 
 ## Testing status
+
+For 0.2.4, Azahar checks covered two stair flights on the Old 3DS profile, the broken-wall ramp on the New 3DS profile, and the train chase through both characters' landings and the return of player control. The latest stair and room-visibility changes are awaiting confirmation on a physical 3DS.
 
 The release includes fixes for the reported transparency and flicker regressions: hardware-tested **Alpha Order**, corrected additive-particle fog blending, opaque explosion-square artifacts, shotgun mesh overlaps, and glass/splinter alpha masks. Campaign sky rendering retains its normal fog. Weapon smoke follows the authored muzzle sockets, including both Berettas.
 

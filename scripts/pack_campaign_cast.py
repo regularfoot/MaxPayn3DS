@@ -15,7 +15,8 @@ from xbox_disc import archive_root
 def pack(disc,source,out):
     out=out/'cast';out.mkdir(exist_ok=True,parents=True)
     stamp=out/'topology.version'
-    current=stamp.is_file() and stamp.read_text()==TOPOLOGY_VERSION
+    version=TOPOLOGY_VERSION+'Original clothing textures v1\n'
+    current=stamp.is_file() and stamp.read_text()==version
     skins=set()
     for path in source.glob('*.json.gz'):
         skins.update(x['character_name'].lower() for x in json.load(gzip.open(path))['characters'])
@@ -46,7 +47,7 @@ def pack(disc,source,out):
             except (KeyError,ValueError,IndexError) as error:
                 errors.append((skin,str(error)));temp.unlink(missing_ok=True)
         if errors:raise ValueError(errors)
-        stamp.write_text(TOPOLOGY_VERSION)
+        stamp.write_text(version)
 
 
 if __name__=='__main__':

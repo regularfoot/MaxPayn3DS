@@ -80,7 +80,7 @@ static int route(int start,int goal,bool allow_closed) {
     while(parent[goal]!=start)goal=parent[goal];
     return goal;
 }
-bool campaign_nav_step(NavAgent *agent,Point *from,uint16_t *room,Point target,unsigned target_room,float dt,unsigned visible,float *yaw,bool crouched) {
+bool campaign_nav_step(NavAgent *agent,Point *from,uint16_t *room,Point target,unsigned target_room,float dt,float stride,unsigned visible,float *yaw,bool crouched) {
     agent->portal_travel=0;
     if(!count)return false;
     bool following=agent->following && agent->goal_room==target_room && agent->next>=0;
@@ -105,7 +105,7 @@ bool campaign_nav_step(NavAgent *agent,Point *from,uint16_t *room,Point target,u
         if(n.room!=*room){
             if(!connected(*room,n.room)){agent->following=false;return false;}
             if(passage_guard){
-                if(passage_guard(room,from,n.room,target,crouched,2.f*dt,yaw,&agent->portal_travel))return true;
+                if(passage_guard(room,from,n.room,target,crouched,stride,yaw,&agent->portal_travel))return true;
                 agent->following=false;return false;
             }
             *room=n.room;*from=target;return true;
@@ -113,7 +113,7 @@ bool campaign_nav_step(NavAgent *agent,Point *from,uint16_t *room,Point target,u
     } else if(*room!=target_room)return false;
     float dx=target.x-from->x,dz=target.z-from->z,d=hypotf(dx,dz);
     if(d<.12f){agent->remaining=0;return false;}
-    *yaw=atan2f(dx,dz);float step=fminf(d,dt*2.f)/d;
+    *yaw=atan2f(dx,dz);float step=fminf(d,stride)/d;
     /* Scripted blocking follows the authored AI graph. Its walkable edges also
        span gaps in the render mesh, for example the helicopter pad approach. */
     if(*room==visible && director.controls){

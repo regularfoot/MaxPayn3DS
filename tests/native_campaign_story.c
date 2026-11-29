@@ -38,7 +38,7 @@ static void advance(unsigned ticks){
    if(!(director.def[i].flags&4) || agents[i].riding || e->dead || e->target>=director.count)continue;
    EntityState *t=director.state+e->target;Point target;director_pose(e->target,&target,NULL,NULL);
    float dx=target.x-e->position.x,dz=target.z-e->position.z,dist=hypotf(dx,dz);
-   if(t->room!=e->room || fabsf(e->position.y-target.y)>1.1f || (!director.controls && dist>2))campaign_nav_step(agents+i,&e->position,&e->room,target,t->room,dt,room,&e->yaw,!strncmp(director_text(e->ai),"crouch",6));
+   if(t->room!=e->room || fabsf(e->position.y-target.y)>1.1f || (!director.controls && dist>2))campaign_nav_step(agents+i,&e->position,&e->room,target,t->room,dt,2.f*dt,room,&e->yaw,!strncmp(director_text(e->ai),"crouch",6));
    else if(dist>.2f){e->position.x+=dx*fminf(dt*2,dist)/dist;e->position.z+=dz*fminf(dt*2,dist)/dist;}
   }
   {Player scripted={.position=director.state[0].position,.yaw=director.state[0].yaw};director_player(&scripted,director.state[0].room,false);}
@@ -166,6 +166,28 @@ static bool test_scripted_combat(void){
  return junkie->aim==0;
 }
 
+static bool test_cinematic_weapon(void){
+ const char *name="::teleport::max";
+ unsigned actor=director_find(name),camera=director_find("::helper::camera2");
+ if(actor>=director.count || camera>=director.count)return false;
+ director_event(camera,EV_ARRIVE,"1");
+ EntityState *s=director.state+actor;
+ if(s->idle!=2 || s->wounded || s->dead)return false;
+ director_transfer_weapon(name,"beretta");
+ unsigned light=s->custom_pose;
+ if(strcmp(pose_bank_name(light),"idle_aim_beretta"))return false;
+ director_transfer_weapon(name,"pumpshotgun");
+ unsigned heavy=s->custom_pose;
+ if(strcmp(pose_bank_name(heavy),"idle_aim_pumpshotgun") || s->pose_variant!=9)return false;
+ director_tick(.1f);
+ float time=s->pose_seconds;
+ director_transfer_weapon(name,"pumpshotgun");
+ if(time<=0 || s->pose_seconds!=time)return false;
+ // A checkpoint from before the transfer fix could pair this gun with the old grip.
+ s->custom_pose=light;s->pose_variant=1;
+ director_restore_poses();
+ return s->custom_pose==heavy && s->pose_variant==9 && s->pose_seconds==0 && !director_pose_started(actor);
+}
 static bool test_startroom_ambush(void){
  unsigned first=director_find("::startroom::j1_dummy::junkie");
  unsigned second=director_find("::startroom::j1_dummy2::junkie");
@@ -182,7 +204,8 @@ static bool test_startroom_ambush(void){
 int main(int argc,char **argv){
  if(argc!=4 && !(argc==5 && (!strcmp(argv[4],"--lose-escort") || !strcmp(argv[4],"--lockers") ||
                              !strcmp(argv[4],"--wounds") || !strcmp(argv[4],"--rats") ||
-                             !strcmp(argv[4],"--passive-rats") || !strcmp(argv[4],"--scripted-combat") || !strcmp(argv[4],"--ambush"))))return 2;
+                             !strcmp(argv[4],"--passive-rats") || !strcmp(argv[4],"--scripted-combat") ||
+                             !strcmp(argv[4],"--cinematic-weapon") || !strcmp(argv[4],"--ambush"))))return 2;
  root=argv[1];FILE *input=fopen(argv[3],"r");if(!input)return 3;
  if(!director_open(argv[2],record_tip,stderr))return 4;
  if(argc==5 && !strcmp(argv[4],"--wounds")){
@@ -204,7 +227,7 @@ int main(int argc,char **argv){
   if(id>=director.count || !director.state[id].dead)return 10;
   EntityState *s=director.state+id;
   if(strcmp(pose_bank_name(s->custom_pose),"michelle_dead") || s->pose_seconds!=pose_bank_duration(s->custom_pose))return 11;
-  s->custom_pose=0;director_restore_corpses();
+  s->custom_pose=0;director_restore_poses();
   if(strcmp(pose_bank_name(s->custom_pose),"michelle_dead") || s->pose_seconds!=pose_bank_duration(s->custom_pose))return 12;
  }
  if(argc==5){
@@ -213,6 +236,7 @@ int main(int argc,char **argv){
   else if(!strcmp(argv[4],"--rats"))passed=test_rats();
   else if(!strcmp(argv[4],"--passive-rats"))passed=test_passive_rats();
   else if(!strcmp(argv[4],"--scripted-combat"))passed=test_scripted_combat();
+  else if(!strcmp(argv[4],"--cinematic-weapon"))passed=test_cinematic_weapon();
   else if(!strcmp(argv[4],"--ambush"))passed=test_startroom_ambush();
   else {visit("::b::helper","death",1800);passed=director.reload;}
   campaign_nav_close();campaign_bounds_close();free(agents);free(support);director_close();

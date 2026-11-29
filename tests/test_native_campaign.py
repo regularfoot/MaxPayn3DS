@@ -132,6 +132,9 @@ def verify(source, assets, jobs):
         subprocess.run([runner,assets,'p1_l3b-1',folder/'p1_l3b-1.route','--ambush'],
                        check=True,capture_output=True,timeout=120)
         print('The tenement ambush waits for its alert trigger before arming the pair')
+        subprocess.run([runner,assets,'p1_l3b-1',folder/'p1_l3b-1.route','--cinematic-weapon'],
+                       check=True,capture_output=True,timeout=120)
+        print('The cinematic double selects the matching grip after a transfer and when resuming an old checkpoint')
     print(f'{len(stages)} campaign transitions verified')
 
 

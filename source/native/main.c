@@ -147,6 +147,7 @@ static bool play_level(bool house,UiChoice *next) {
     Animation animation={0};
     Camera camera={0};
     Jump jump={0};
+    HorizontalVelocity launch_velocity={0};
     Player checkpoint=p;
     Point last_ground=p.position;
     Effects effects={0};
@@ -247,10 +248,15 @@ static bool play_level(bool house,UiChoice *next) {
         float s=sinf(p.yaw),c=cosf(p.yaw);
         Point before=p.position;
         if(p.crouched && hypotf(x,z)>.04f)scene_toggle_crouch(&p);
-        float stride=p.crouched?0:jump.airborne?2.5f:5.25f;
-        scene_move_player(&p,&jump,(c*x+s*z)*stride*dt,(c*z-s*x)*stride*dt,dt,((down&KEY_B) || jump_tap) && !p.crouched);
+        HorizontalVelocity direction={c*x+s*z,c*z-s*x};
+        float stride=p.crouched?0:5.25f;
+        bool airborne=jump.airborne;
+        HorizontalVelocity velocity=airborne?scene_air_velocity(launch_velocity,direction,2.5f):
+            (HorizontalVelocity){direction.x*stride,direction.z*stride};
+        scene_move_player(&p,&jump,velocity.x*dt,velocity.z*dt,dt,((down&KEY_B) || jump_tap) && !p.crouched);
+        if(!airborne && dt>0)launch_velocity=(HorizontalVelocity){(p.position.x-before.x)/dt,(p.position.z-before.z)/dt};
         if (!jump.airborne) last_ground=p.position;
-        else if (p.position.y<last_ground.y-12.f) {
+        else if (scene_fell_outside(p.position,last_ground)) {
             p.position=last_ground;jump=(Jump){0};scene_camera(&camera,&p,0);
         }
         room_hint(p.position,p.position.x-before.x,p.position.z-before.z);

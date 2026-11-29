@@ -23,6 +23,10 @@ bool scene_body_touched(unsigned first,unsigned count);
 void scene_refit(unsigned first_face,unsigned count);
 bool scene_toggle_crouch(Player *p);
 bool scene_ground(Point feet,Hit *hit);
+bool scene_floor_trace(Point from,float length,Hit *hit);
+bool scene_fell_outside(Point feet,Point last_ground);
+typedef struct {float x,z;} HorizontalVelocity;
+HorizontalVelocity scene_air_velocity(HorizontalVelocity takeoff,HorizontalVelocity input,float steering);
 void scene_close(void);
 bool scene_trace_mask(Point start,Point direction,float length,unsigned mask,Hit *hit);
 bool scene_trace_filtered(Point start,Point direction,float length,unsigned mask,Hit *hit,
@@ -47,7 +51,12 @@ bool scene_fire(Effects *fx,const Camera *c,Point shoulder,Point muzzle,Hit *hit
                 const ShotTarget *targets,unsigned count,int *actor);
 bool scene_shot(Effects *effects,const Camera *camera,Point shoulder,Point muzzle,Hit *hit);
 typedef struct { float velocity; bool airborne; } Jump;
+#define SCENE_STEP_DOWN .60f
 bool scene_settle_step(Player *player,Jump *jump);
+typedef bool (*RoomBodyTrace)(unsigned room,Point start,Point direction,float length,Hit *hit);
+void scene_move_npc_grounded(Player *p,Jump *jump,float dx,float dz);
+void scene_move_npc_airborne(Player *p,Jump *jump,float dx,float dz,float dt,float gravity,
+                             unsigned room,RoomBodyTrace remote_trace);
 void scene_move_gravity(Player *p,Jump *j,float dx,float dz,float dt,bool takeoff,float gravity,float launch);
 void scene_move_player(Player *player,Jump *jump,float dx,float dz,float dt,bool takeoff);
 void scene_age(Effects *effects,float dt);

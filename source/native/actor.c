@@ -207,8 +207,10 @@ static bool read_actor(FILE *f,Rig *r,bool enemy) {
                 r->textures[i]=*candidate;r->texture_count++;continue;
             }
         }
-        bool shared;
-        if(!native_texture_read_or_share(f,r->textures+i,candidate,&shared))return false;
+        bool shared=false;
+        if(!r->part[i]){
+            if(!native_texture_read_skin(f,r->textures+i))return false;
+        }else if(!native_texture_read_or_share(f,r->textures+i,candidate,&shared))return false;
         if(!shared)r->owned_textures|=1u<<i;
         r->texture_count++;
     }

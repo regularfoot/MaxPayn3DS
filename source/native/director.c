@@ -369,10 +369,6 @@ static uint16_t lookup(uint16_t id) {
     return prog.by_name[id];
 }
 unsigned director_find(const char *name){return lookup(text_id(name));}
-void director_transfer_weapon(const char *actor,const char *weapon) {
-    unsigned character=lookup(text_id(actor)),gun=text_id(weapon);
-    if(character<director.count && (prog.def[character].flags&4) && gun!=DIRECTOR_NONE)director.state[character].weapon=gun;
-}
 static void dispatch(unsigned id,enum EventType type,uint16_t key);
 static void activate_character(unsigned id,bool forced){
     EntityState *e=director.state+id;
@@ -396,6 +392,12 @@ static void select_pose(unsigned id,bool restart) {
     if(restart || e->custom_pose!=clip){e->pose_seconds=0;prog.pose_started[id]=0;}
     e->custom_pose=clip;e->pose_variant=variant;
 }
+void director_transfer_weapon(const char *actor,const char *weapon) {
+    unsigned character=lookup(text_id(actor)),gun=text_id(weapon);
+    if(character>=director.count || !(prog.def[character].flags&4) || gun==DIRECTOR_NONE)return;
+    director.state[character].weapon=gun;
+    select_pose(character,false);
+}
 void director_set_health(unsigned id,float hp){
     EntityState *e=director.state+id;
     float before=e->hp;e->hp=hp;
@@ -413,9 +415,11 @@ static unsigned death_clip(unsigned id,int variant){
     if(variant!=1 && variant!=2)return 0;
     return pose_bank_action(pose_bank_skin(director_text(prog.def[id].model)),variant==1?"customdeath1":"customdeath2");
 }
-void director_restore_corpses(void){
+void director_restore_poses(void){
     for(unsigned i=0;i<director.count;i++){
         const EntityDef *d=prog.def+i;
+        // Old checkpoints can store a double's previous grip after a weapon transfer.
+        if((d->flags&4) && director.state[i].idle)select_pose(i,false);
         for(unsigned j=d->first_event;j<d->first_event+d->events;j++){
             Event e=prog.events[j];if(e.type!=EV_START)continue;
             for(unsigned k=0;k<e.count;k++){
