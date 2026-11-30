@@ -1442,7 +1442,10 @@ static void simulate_actors(Player *p,float dt) {
                     else extra->jump.airborne=true;
                 }
                 if(extra->jump.airborne && t>0){
-                    Point carry=paths[i].platform_velocity;
+                    // Cinematic dodges supply their own trajectory. Adding the
+                    // support's speed sends stunt doubles past the landing.
+                    Point carry={0};
+                    if(director.controls)carry=paths[i].platform_velocity;
                     extra->air_velocity=(HorizontalVelocity){carry.x+shift.x/t,carry.z+shift.z/t};
                     extra->jump.velocity=carry.y;
                 }
@@ -1738,10 +1741,15 @@ static bool restore_playback(const void *data,unsigned version){
     if(p->ready)aiming_motion(0,0,motion_player,NULL);
     return true;
 }
+static u64 autosave_retry_at;
 static void report_autosave(void){
     SaveJob result;
-    if(async_save_result(&result) && log_file)
-        fprintf(log_file,"SAVE slot=%u stage=%s ok=%u\n",result.slot,result.stage,result.ok);
+    if(!async_save_result(&result))return;
+    if(log_file)fprintf(log_file,"SAVE slot=%u stage=%s ok=%u\n",result.slot,result.stage,result.ok);
+    if(!result.ok){
+        director.autosave=true;
+        autosave_retry_at=svcGetSystemTick()+5ULL*SYSCLOCK_ARM11;
+    }
 }
 static void finish_autosave(void){
     async_save_finish();report_autosave();
@@ -1776,6 +1784,8 @@ static bool snapshot(bool background,unsigned slot,const char *stage,const Playe
     SaveJob job={.slot=slot,.signature=director_signature(),.data=c,.size=size};
     snprintf(job.stage,sizeof job.stage,"%s",stage);
     snprintf(job.room,sizeof job.room,"%s",campaign_room_name());
+    if(log_file)fprintf(log_file,"CHECKPOINT slot=%u stage=%s room=%s position=%.6f,%.6f,%.6f bytes=%lu background=%u\n",
+                        slot,stage,job.room,p->position.x,p->position.y,p->position.z,(unsigned long)size,background);
     if(background){
         if(async_save_submit(&job))return true;
         free(c);return false;
@@ -1918,6 +1928,7 @@ static void restart_frame_clock(APT_HookType event,void *context){
 static bool run_map(const char *stage,UiChoice *next,char following[64],const SaveHeader *header,const Checkpoint *saved) {
     u64 load_begin=svcGetSystemTick();
     unsigned automatic_slot=save_autosave_slot(stage);
+    autosave_retry_at=0;
     RoomTiming timing={0};
     Player p;
     ui_level_loading(stage);
@@ -2076,7 +2087,7 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
         setup.room=svcGetSystemTick()-section;section=svcGetSystemTick();
         if(player_input)campaign_panel_contact(&p,jump.airborne);
         setup.contact=svcGetSystemTick()-section;section=svcGetSystemTick();
-        if(director.autosave && player_input && !player->dead) {
+        if(director.autosave && player_input && !player->dead && svcGetSystemTick()>=autosave_retry_at) {
             u64 save_start=svcGetSystemTick();
             if(snapshot(true,automatic_slot,stage,&p,&jump,&anim,cooldown))director.autosave=false;
             previous+=svcGetSystemTick()-save_start;
@@ -2657,6 +2668,12 @@ bool campaign_play(const char *stage,int load_slot,UiChoice *next,FILE *journal)
     SaveHeader header={0};Checkpoint *saved=NULL;
     if(load_slot>=0) {
         saved=save_read(load_slot,&header);
+        if(log_file){
+            fprintf(log_file,"LOAD slot=%d valid=%u stage=%.31s room=%.47s generation=%lu bytes=%lu crc=%08lx\n",
+                    load_slot,saved!=NULL,header.stage,header.room,(unsigned long)header.generation,
+                    (unsigned long)header.bytes,(unsigned long)header.crc);
+            fflush(log_file);
+        }
         if(!saved || header.bytes<sizeof(Checkpoint)){free(saved);return false;}
         stage=header.stage;
     }

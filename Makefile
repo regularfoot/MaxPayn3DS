@@ -20,6 +20,10 @@ build/host/test-campaign-ballistics: tests/test_campaign_ballistics.c source/nat
 	@mkdir -p build/host
 	$(CC_HOST) $(HOST_FLAGS) tests/test_campaign_ballistics.c source/native/campaign_combat.c source/native/scene.c -lm -o $@
 
+build/host/test-campaign-bounds: tests/test_campaign_bounds.c source/native/campaign_bounds.c source/native/campaign_bounds.h
+	@mkdir -p build/host
+	$(CC_HOST) $(HOST_FLAGS) tests/test_campaign_bounds.c -lm -o $@
+
 build/host/test-native-nav: tests/test_native_nav.c source/native/campaign_nav.c source/native/campaign_nav.h source/native/director.h
 	@mkdir -p build/host
 	$(CC_HOST) $(HOST_FLAGS) tests/test_native_nav.c -lm -o $@
@@ -36,7 +40,8 @@ build/host/test-native-gyro: tests/native_gyro_probe.c source/native/gyro.c sour
 	@mkdir -p build/host
 	$(CC_HOST) $(HOST_FLAGS) -Itests/ui_host -Isource/native tests/native_gyro_probe.c -lm -o $@
 
-test: build/host/test-native-gyro build/host/test-native-scene build/host/test-campaign-ballistics build/host/test-native-nav build/host/test-native-voice build/host/test-pose-frame-cache
+test: build/host/test-campaign-bounds build/host/test-native-gyro build/host/test-native-scene build/host/test-campaign-ballistics build/host/test-native-nav build/host/test-native-voice build/host/test-pose-frame-cache
+	./build/host/test-campaign-bounds
 	./build/host/test-native-gyro
 	./build/host/test-native-scene
 	./build/host/test-campaign-ballistics

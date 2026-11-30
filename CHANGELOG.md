@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.6 — 2026-11-30
+
+- Fixed excess moving-platform momentum during scripted shoot-dodges, including Max and Vinnie's jumps from the train onto the Chapter 7 roof. Cinematic trajectories no longer add the support's velocity; player-controlled jumps retain their existing behavior.
+- Fixed exact landing contacts missing zero-thickness script detectors because of floating-point rounding. This lets the original Chapter 7 window-entry script disable its invisible support and drop Max onto the real floor. The shared contact check also covers standing and crouched characters on similar detectors elsewhere.
+- Keep short ambient loops up to 128 KiB resident within the existing bounded sound cache. The laundry's washing-machine loop no longer needs to stream its tail during every cycle; identical emitters and voice-language variants share the cached data.
+- Flush save writes to storage and verify the written header and full payload checksum before reporting success. Retry failed background checkpoints after a five-second delay instead of losing the pending autosave request. Existing save formats remain compatible.
+- Show chapter and room together in save-slot labels, and log checkpoint positions and the exact save bank selected for loading to help diagnose console-only failures.
+- Restored the approved poster with the original game screenshots, current lower-screen HUD, and bullet/red-trail title treatment. Removed the version label so the artwork can be reused.
+
+Validation: host checks cover landing contacts, ambient-loop sharing and playback, save selection and recovery, and the existing campaign rules. Targeted Old 3DS Azahar replays covered both train-jump landings, the window-entry drop, saving and reloading all four first-page manual slots in Chapter 6, retrying an injected background-save failure, and both laundry emitters. Campaign progression checks passed all 67 transitions. The tester also confirmed that saves work on a physical Old 3DS. The latest train, window-entry and laundry changes still require console verification.
+
 ## 0.2.5 — 2026-11-30
 
 - Fixed death and scripted-failure retries loading a save from another playthrough or chapter. Retrying now returns to the save loaded for the current run, or the latest successfully completed autosave, quicksave or manual save made during that run.

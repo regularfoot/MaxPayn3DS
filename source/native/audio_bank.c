@@ -216,7 +216,10 @@ void bank_preload(const char *group,const char *name){
         // within the same fixed stage cache, instead of reading its tail mid-shot.
         bool hot=(!strcmp(group,"weapons") && !strncmp(name,"shoot",5)) ||
                  (!strcmp(group,"projectiles") && !strncmp(name,"bullethit",9));
-        unsigned limit=hot?96*1024:SHORT_CLIP_BYTES;
+        // Small ambient loops must survive SD stalls for the entire cycle.
+        // The washing-machine loop is just over 96 KiB and used to stream
+        // every tail despite being authored as a resident Xbox sound.
+        unsigned limit=(records[i].flags&1)?128*1024:hot?96*1024:SHORT_CLIP_BYTES;
         unsigned bytes=records[i].bytes<=limit?records[i].bytes:PREFIX_BYTES;
         if(bytes>PREFIX_LIMIT-prefix_bytes)return;
         uint8_t *data=malloc(bytes);if(!data)return;

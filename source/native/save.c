@@ -1,7 +1,9 @@
+#define _POSIX_C_SOURCE 200809L
 #include "save.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 // Global generations fit in the existing header and follow legacy per-slot
 // generations even when loaded by an older build. The tag distinguishes them
 // from legacy counters which cannot tell us the order across slots.
@@ -163,7 +165,14 @@ bool save_write(unsigned slot,const char *stage,const char *room,uint32_t sig,co
     }
     FILE *f=fopen(name,"wb");if(!f) return false;
     bool ok=fwrite(&h,sizeof h,1,f)==1 && fwrite(data,1,size,f)==size && fflush(f)==0;
+    if(ok && fsync(fileno(f))!=0)ok=false;
     if(fclose(f)!=0) ok=false;
+    // A reported success must be a complete checkpoint readable from the SD,
+    // including when replacing one bank of an existing manual or automatic slot.
+    SaveHeader written;
+    bool intact=false;
+    if(ok)ok=inspect(name,&written) && !memcmp(&written,&h,sizeof h) &&
+             check_payload(name,&written,&intact) && intact;
     if(ok)remember_point(slot,bank,h.generation);
     return ok;
 }

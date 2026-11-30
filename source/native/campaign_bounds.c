@@ -67,8 +67,12 @@ bool campaign_bounds_character(unsigned prop,Point center,float height){
     if(!local_point(prop,a,&a) || !local_point(prop,b,&b))return false;
     const Bounds *box=by_prop[prop];float near=0,far=1;
     float start[]={a.x,a.y,a.z},delta[]={b.x-a.x,b.y-a.y,b.z-a.z};
-    float lo[]={box->lo.x-radius,box->lo.y-radius,box->lo.z-radius};
-    float hi[]={box->hi.x+radius,box->hi.y+radius,box->hi.z+radius};
+    // Exact landings can put the reconstructed capsule endpoint a few ulps
+    // outside a zero-thickness detector. Include contact, so its script can
+    // disable the panel instead of leaving an invisible floor under Max.
+    const float contact=radius+.001f;
+    float lo[]={box->lo.x-contact,box->lo.y-contact,box->lo.z-contact};
+    float hi[]={box->hi.x+contact,box->hi.y+contact,box->hi.z+contact};
     for(unsigned i=0;i<3;i++){
         if(fabsf(delta[i])<.000001f){if(start[i]<lo[i] || start[i]>hi[i])return false;continue;}
         float first=(lo[i]-start[i])/delta[i],last=(hi[i]-start[i])/delta[i];

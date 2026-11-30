@@ -8,7 +8,30 @@ void director_pose(unsigned id,Point *p,Point *forward,Point *up){(void)id;(void
 bool campaign_sound_path(unsigned room,Point ear,unsigned source_room,Point source,const bool *enabled,Point *apparent,float *distance){
     (void)room;(void)ear;(void)source_room;(void)enabled;*apparent=source;*distance=0;return true;
 }
+static void verify_resident_loop(void){
+    static Record ambient[2]={
+        {.key="dynamic/loop",.at=0,.bytes=99072,.gain=1,.flags=1},
+        {.key="dynamic/loop",.at=0,.bytes=99072,.gain=1,.flags=1}
+    };
+    bank=tmpfile();assert(bank);
+    for(unsigned i=0;i<ambient[0].bytes;i++)assert(fputc(i&255,bank)!=EOF);
+    assert(fflush(bank)==0);
+    records=ambient;record_count=2;prefixes=calloc(2,sizeof(*prefixes));assert(prefixes);
+    bank_preload("dynamic","loop");
+    assert(prefix_bytes==ambient[0].bytes);
+    assert(prefixes[0].data==prefixes[1].data && prefixes[0].bytes==ambient[0].bytes);
+    Voice voice={.clip=ambient,.offset=ambient[0].bytes-4096};
+    unsigned char tail[4096];
+    assert(read_voice(&voice,tail,sizeof tail)==sizeof tail);
+    for(unsigned i=0;i<sizeof tail;i++)assert(tail[i]==((voice.offset+i)&255));
+    // Wrap to the first samples using RAM, even while the SD reader is unavailable.
+    voice.offset=0;assert(read_voice(&voice,tail,sizeof tail)==sizeof tail);
+    bank_clear();free(prefixes);prefixes=NULL;records=NULL;record_count=0;
+    fclose(bank);bank=NULL;
+}
+
 int main(void){
+    verify_resident_loop();
     static Record clips[]={
         {.key="dialog/line",.at=100,.bytes=32,.gain=1,.flags=VOICE_EN},
         {.key="dialog/line",.at=200,.bytes=32,.gain=1,.flags=VOICE_RU},

@@ -472,13 +472,27 @@ uint32_t ui_game_keys(uint32_t keys) {
 }
 unsigned ui_save_slot;
 static SaveHeader slot_info[SAVE_BONUS+1];
+static char slot_chapter[SAVE_BONUS+1][64];
 static unsigned modes;
 static bool slot_valid[SAVE_BONUS+1],any_save,allow_save,cleared;
 static void refresh_slots(void) {
     any_save=false;cleared=save_completed();modes=save_unlocked_modes();
     for(unsigned i=0;i<=SAVE_BONUS;i++) {
         slot_valid[i]=save_info(i,slot_info+i);any_save|=slot_valid[i];
+        slot_chapter[i][0]=0;
     }
+    FILE *file=campaign_file("stages.idx");
+    if(!file)return;
+    struct {char tag[4];uint32_t count;} header;
+    struct {char stage[32],chapter[64];uint32_t enabled,color;float near,far;} row;
+    if(fread(&header,sizeof header,1,file)==1 && !memcmp(header.tag,"MPSI",4) && header.count<=128){
+        for(unsigned n=0;n<header.count && fread(&row,sizeof row,1,file)==1;n++){
+            if(!memchr(row.stage,0,sizeof row.stage) || !memchr(row.chapter,0,sizeof row.chapter))break;
+            for(unsigned i=0;i<=SAVE_BONUS;i++)if(slot_valid[i] && !strcmp(slot_info[i].stage,row.stage))
+                memcpy(slot_chapter[i],row.chapter,sizeof row.chapter);
+        }
+    }
+    fclose(file);
 }
 static int menu_entries(enum Page page){
     if(page==LOAD_SLOTS)return SAVE_COUNT+slot_valid[SAVE_TRAINING]+slot_valid[SAVE_BONUS];
@@ -656,7 +670,12 @@ static void draw_menu(enum Page page,int selected,int top,bool paused,int card){
             else if(slot==SAVE_BONUS)strcpy(prefix,MP_TEXT("Последняя схватка","Last Challenge Autosave"));
             else snprintf(prefix,sizeof prefix,MP_TEXT("Ячейка %u","Slot %u"),slot-1);
             text_px(r.x+9,r.y+1,16,prefix,color,r.x+r.w-8);
-            text_px(r.x+9,r.y+21,11,slot_valid[slot]?slot_info[slot].room:MP_TEXT("Пусто","Empty"),MUTED,r.x+r.w-8);continue;
+            char location[128];
+            if(slot_valid[slot]){
+                if(slot_chapter[slot][0])snprintf(location,sizeof location,"%s  /  %s",slot_chapter[slot],slot_info[slot].room);
+                else snprintf(location,sizeof location,"%s  /  %s",slot_info[slot].stage,slot_info[slot].room);
+            }else snprintf(location,sizeof location,"%s",MP_TEXT("Пусто","Empty"));
+            text_px(r.x+9,r.y+21,11,location,MUTED,r.x+r.w-8);continue;
         }
         const Entry *e=&p->list[i];const char *name=binding_label(e);
         if(page==ROOT && paused && i==0)name=MP_TEXT("Продолжить","Resume");
