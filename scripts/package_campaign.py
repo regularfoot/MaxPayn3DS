@@ -86,6 +86,7 @@ def package(assets,campaign,elf,smdh,output,tool):
                         *(root/'source/native'/(module+'.c') for module in modules),'-lm','-o',events],check=True)
         for stage in sorted(maps):
             subprocess.run([events,stage],cwd=campaign,check=True)
+        subprocess.run([sys.executable,root/'tests/test_native_cinematics.py',campaign],check=True)
         doors=Path(scratch)/'door_probe'
         subprocess.run(['cc','-std=c11','-O2','-I',root/'source/native',root/'tests/native_door_probe.c',
                         *(root/'source/native'/(module+'.c') for module in ('director','campaign_bounds','pose_bank','camera_path','save','portal')),

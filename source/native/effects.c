@@ -22,7 +22,7 @@ static C3D_BufInfo binding;
 static unsigned count,marks,flash,mask;
 static struct {unsigned room,image;} mark_batches[IMPACT_COUNT];
 static unsigned batch_count;
-static bool interaction_mark;
+static unsigned interaction_end;
 
 bool effects_open(void) {
     for (unsigned i=0;i<=RING_SEGMENTS;i++) {
@@ -116,16 +116,17 @@ void effects_prepare(const Effects *fx,const Camera *camera,unsigned zoom,bool i
             rect(center,camera->right,camera->up,0,sign*.28f*scale,.003f*scale,.26f*scale);
         }
     }
-    interaction_mark=interact;
     if(interact){
-        rect(center,camera->right,camera->up,0,.013f*scale,.012f*scale,.030f*scale);
-        rect(center,camera->right,camera->up,0,-.030f*scale,.012f*scale,.012f*scale);
+        rect(center,camera->right,camera->up,.065f*scale,.093f*scale,.012f*scale,.030f*scale);
+        rect(center,camera->right,camera->up,.065f*scale,.050f*scale,.012f*scale,.012f*scale);
     }
     mask=count;
     if(interact){
-        rect(center,camera->right,camera->up,0,.013f*scale,.008f*scale,.026f*scale);
-        rect(center,camera->right,camera->up,0,-.030f*scale,.008f*scale,.008f*scale);
-    } else if (zoom>1) {
+        rect(center,camera->right,camera->up,.065f*scale,.093f*scale,.008f*scale,.026f*scale);
+        rect(center,camera->right,camera->up,.065f*scale,.050f*scale,.008f*scale,.008f*scale);
+    }
+    interaction_end=count;
+    if (zoom>1) {
         rect(center,camera->right,camera->up,0,0,.007f*scale,.0028f*scale);
         rect(center,camera->right,camera->up,0,0,.0028f*scale,.007f*scale);
     } else if(ui_settings.reticle==1) {
@@ -178,7 +179,11 @@ void effects_draw(bool crosshair,bool standalone){
         draw(marks,flash,0xff66d9ff);
     }
     C3D_DepthTest(false,GPU_ALWAYS,GPU_WRITE_COLOR);
-    if(crosshair){draw(flash,mask,0xff101010);draw(mask,count,interaction_mark?0xff60daff:0xffededed);}
+    if(crosshair){
+        draw(flash,mask,0xff101010);
+        draw(mask,interaction_end,0xffa0a0a0);
+        draw(interaction_end,count,0xffededed);
+    }
     C3D_DepthTest(true,GPU_GEQUAL,GPU_WRITE_ALL);
 }
 

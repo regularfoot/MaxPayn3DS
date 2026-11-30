@@ -1,4 +1,5 @@
 #include "particles.h"
+#include "actor.h"
 #include "alpha_pass.h"
 #include "campaign_file.h"
 #include "campaign_world.h"
@@ -31,6 +32,40 @@ static C3D_Tex pages[PAGES];
 static unsigned num_defs,num_pages,cursor,seed;
 static Sprite sprites[LIMIT];
 ParticleSource particle_sources[PARTICLE_SOURCES];
+typedef struct {Point origin,forward,up;unsigned bone;bool ready;} Attachment;
+static Attachment attachments[PARTICLE_SOURCES];
+static const char *const attachment_bones[]={"","neck","head","pelvis"};
+static unsigned attachment_bone(const char *name){
+    for(unsigned i=1;i<sizeof attachment_bones/sizeof *attachment_bones;i++)
+        if(!strcmp(name,attachment_bones[i]))return i;
+    return 0;
+}
+void particles_restore_bindings(void){
+    memset(attachments,0,sizeof attachments);
+    for(unsigned i=0;i<PARTICLE_SOURCES;i++)if(particle_sources[i].effect){
+        const ParticleSource *s=particle_sources+i;
+        attachments[i].bone=attachment_bone(director_particle_bone(s->owner,defs[s->effect-1].name));
+    }
+}
+void particles_attach_actor(unsigned owner,unsigned slot){
+    for(unsigned i=0;i<PARTICLE_SOURCES;i++){
+        Attachment *a=attachments+i;
+        if(!particle_sources[i].effect || particle_sources[i].owner!=owner || !a->bone)continue;
+        a->ready=actor_emitter_frame(slot,owner,attachment_bones[a->bone],&a->origin,&a->forward,&a->up);
+    }
+}
+static Point rotate_y(Point p,float cs,float sn){return (Point){cs*p.x+sn*p.z,p.y,-sn*p.x+cs*p.z};}
+static bool source_pose(unsigned index,Point *pos,Point *forward,Point *up){
+    const ParticleSource *s=particle_sources+index;const Attachment *a=attachments+index;
+    if(!a->bone){director_pose(s->owner,pos,forward,up);return true;}
+    if(!a->ready)return false;
+    // Reuse the rendered bone in model space, then follow this tick's actor
+    // position/orientation. No second pose evaluation or animation read on Old.
+    const EntityState *owner=director.state+s->owner;
+    float cs=cosf(owner->yaw),sn=sinf(owner->yaw);
+    *pos=rotate_y(a->origin,cs,sn);pos->x+=owner->position.x;pos->y+=owner->position.y;pos->z+=owner->position.z;
+    *forward=rotate_y(a->forward,cs,sn);*up=rotate_y(a->up,cs,sn);return true;
+}
 static Vertex *vertices;
 static C3D_BufInfo binding;
 static Batch batches[LIMIT];
@@ -126,6 +161,7 @@ bool particles_open(void) {
     }
     if(!ok){particles_close();return false;}
     num_defs=h.defs;memset(sprites,0,sizeof sprites);memset(particle_sources,0,sizeof particle_sources);
+    memset(attachments,0,sizeof attachments);
     blood_effect=police_effect=0;
     for(unsigned i=0;i<num_defs;i++){
         if(!strcmp(defs[i].name,"blood_medium"))blood_effect=i+1;
@@ -268,6 +304,7 @@ static void emit_layers(unsigned owner,unsigned id,unsigned room,Point marker,Po
     const ParticleGroup *g=groups+id;
     unsigned used=0;
     bool prepared=false,bounded=!burst && !strcmp(defs[id].name,"fire_fireplace");
+    bool anchored=!burst && box>=boxes && box<boxes+PARTICLE_SOURCES && attachments[box-boxes].bone;
     Point right={0},origin=marker;
     box->ttl-=end-begin;
     for(unsigned i=0;i<g->count;i++){
@@ -309,11 +346,13 @@ static void emit_layers(unsigned owner,unsigned id,unsigned room,Point marker,Po
             while(sprites[free_index].age<sprites[free_index].life){
                 if(++free_index==slots)free_index=0;
                 if(free_index==first_slot){
-                    if(!burst)return;
+                    if(!burst && !anchored)return;
                     // Snow and other looping scenery must not suppress a hit
-                    // or muzzle effect when the shared 3DS pool is full.
+                    // or muzzle effect when the shared 3DS pool is full. A
+                    // bone-bound breath may replace snow, but not combat FX.
                     int oldest=-1;float age=-1;
-                    for(unsigned k=0;k<slots;k++)if(defs[sprites[k].effect].loop){
+                    for(unsigned k=0;k<slots;k++)if(defs[sprites[k].effect].loop &&
+                        (burst || defs[sprites[k].effect].kind==0)){
                         float fraction=sprites[k].age/sprites[k].life;
                         if(fraction>age){oldest=(int)k;age=fraction;}
                     }
@@ -380,11 +419,13 @@ void particles_surface_burst(unsigned owner,unsigned room,Point at,Point normal,
 static void emit(unsigned owner,unsigned id,unsigned amount){
     Point pos;director_pose(owner,&pos,NULL,NULL);emit_at(owner,id,amount,director.state[owner].room,pos);
 }
-void particles_event(unsigned owner,const char *op,const char *name) {
+void particles_event(unsigned owner,const char *op,const char *name,const char *bone) {
     if(owner>=director.count || !defs)return;
     if(!strcmp(op,"ps_stopallemissions")){
-        for(unsigned i=0;i<PARTICLE_SOURCES;i++)if(particle_sources[i].owner==owner)particle_sources[i].effect=0;
-        for(unsigned i=0;i<BURSTS;i++)if(bursts[i].owner==owner)bursts[i].active=false;
+        unsigned binding=attachment_bone(bone);
+        for(unsigned i=0;i<PARTICLE_SOURCES;i++)
+            if(particle_sources[i].owner==owner && (!*bone || (binding && attachments[i].bone==binding)))particle_sources[i].effect=0;
+        if(!*bone)for(unsigned i=0;i<BURSTS;i++)if(bursts[i].owner==owner)bursts[i].active=false;
         return;
     }
     unsigned id=0;while(id<num_defs && strcmp(defs[id].name,name))id++;
@@ -402,11 +443,16 @@ void particles_event(unsigned owner,const char *op,const char *name) {
         ParticleSource *s=particle_sources+i;
         if(!s->effect){if(empty<0)empty=i;continue;}
         if(s->owner==owner && (unsigned)s->effect==id+1){
+            attachments[i]=(Attachment){.bone=attachment_bone(bone)};
             if(!defs[id].loop)s->interval=1.f;
             return;
         }
     }
-    if(empty>=0){particle_sources[empty]=(ParticleSource){owner,id+1,defs[id].loop?0:1.f};boxes[empty].ttl=0;if(!groups)emit(owner,id,3);}
+    if(empty>=0){
+        particle_sources[empty]=(ParticleSource){owner,id+1,defs[id].loop?0:1.f};
+        attachments[empty]=(Attachment){.bone=attachment_bone(bone)};
+        boxes[empty].ttl=0;if(!groups && !attachments[empty].bone)emit(owner,id,3);
+    }
 }
 static float lamp_time;
 static uint32_t police_color(unsigned owner){
@@ -465,9 +511,9 @@ void particles_tick(float dt) {
         }
         if(!nearby(director.state[s->owner].room))continue;
         if(groups){
-            unsigned id=s->effect-1;Point pos,f,u;director_pose(s->owner,&pos,&f,&u);
+            unsigned id=s->effect-1;Point pos,f,u;
             float start=fmaxf(0,s->interval),end=start+dt;
-            emit_layers(s->owner,id,director.state[s->owner].room,pos,f,u,start,end,boxes+i,NULL);
+            if(source_pose(i,&pos,&f,&u))emit_layers(s->owner,id,director.state[s->owner].room,pos,f,u,start,end,boxes+i,NULL);
             s->interval=end<groups[id].period*256?end:fmodf(end,groups[id].period*256);
             continue;
         }

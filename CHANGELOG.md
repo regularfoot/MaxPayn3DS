@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.7 — 2026-11-30
+
+- Fixed the black screen after the “Murderer!” cry in the Part II prologue. A 0.0001-second authored relay animation never reached its endpoint because the director divided its time by a minimum of 0.001 seconds. Short clips now reach their real final transform and dispatch completion events, including reverse playback and pause/resume.
+- Restored externally triggered NPC wake-up when a script switches from `nonreactive` to `idleuntilenemyseen`, as well as `idle`. Enemies still wait for their authored opponent and activation cue; the subway rat encounter and passive ambient rats retain their original behavior.
+- Clear stale airborne velocity and shoot-dodge state on scripted NPC teleports. When loading an already damaged checkpoint, recover a protected, non-hostile story actor only if its completed jump left it below every navigation floor in its room. This repairs the affected Vinnie chase save without snapping normal live jumps or ordinary enemies onto the floor. The original cause of that saved failed jump remains unconfirmed.
+- Restored outdoor breath effects at the authored head/neck attachment instead of the actor’s feet. Effects follow the cached rendered bone without another pose calculation or animation read. Bone-specific stop commands no longer stop unrelated emitters. Breath can replace ambient snow when the fixed particle pool is full, while preserving combat effects and the existing memory limit. Bindings are restored when loading saves.
+- Moved the interaction exclamation mark above and to the right of the aiming point, changed it to gray, and kept the aiming dot visible.
+- Added animation-endpoint and complete level-opening checks to campaign packaging. An optional cinematic-start audit reports cases requiring scene context separately instead of counting them as passed.
+
+Validation: the reported nightmare scene completes on a physical 3DS. Old-profile Azahar replays covered the user’s pre-door save through the next chapter’s opening and return of control, the already blocked scene save, the train chase, and both final rooftop cuts. Automatic checks passed 15,306 forward/reverse endpoint cases on 69 maps, all level openings and event tables, and 67 campaign transitions. Of 141 cinematic start points, 129 completed in isolation, eight more in their full level openings, and three in native emulator replays; one unreferenced original camera chain was left unchanged. This is a script-completion audit, not a visual inspection of every cutscene. Existing saves and settings remain compatible.
+
 ## 0.2.6 — 2026-11-30
 
 - Fixed excess moving-platform momentum during scripted shoot-dodges, including Max and Vinnie's jumps from the train onto the Chapter 7 roof. Cinematic trajectories no longer add the support's velocity; player-controlled jumps retain their existing behavior.

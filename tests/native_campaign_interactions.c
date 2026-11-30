@@ -85,15 +85,51 @@ static bool verify_saved_objectives(const char *stage){
     }
     return true;
 }
+static bool verify_particle_bindings(void){
+    unsigned count=0;
+    for(unsigned i=0;i<prog.h.messages;i++){
+        const Message *m=prog.messages+i;
+        if(strcmp(director_text(m->op),"ps_starteffect") || m->count<2 || !*director_text(m->args[1]))continue;
+        unsigned owner=prog.by_name[m->target];
+        if(owner>=director.count || strcmp(director_particle_bone(owner,director_text(m->args[0])),director_text(m->args[1])))return false;
+        count++;
+    }
+    if(count)fprintf(stderr,"Restored %u authored particle bone bindings.\n",count);
+    return true;
+}
+static bool verify_window_activation(const char *stage){
+    if(strcmp(stage,"p1_l3b-4"))return true;
+    director_start();
+    unsigned vinnie=director_find("::1::gognitti"),camera=director_find("::1::camera3");
+    if(vinnie>=director.count || camera>=director.count || !prog.scripted_wakeup || !prog.scripted_wakeup[vinnie])return false;
+    director_activate_character(vinnie);
+    if(director.state[vinnie].activated)return false;
+    // A legacy checkpoint can already have consumed OnActivate before the
+    // preceding movie arms the actual window encounter.
+    director.state[vinnie].activated=true;
+    director_event(camera,EV_ARRIVE,"2");
+    if(director.state[vinnie].activated)return false;
+    director_activate_character(vinnie);
+    return director.state[vinnie].activated && !director.controls &&
+        director.camera==director_find("::blood02::camera1");
+}
 
 int main(int argc,char **argv){
     bool alternate=argc==3 && !strcmp(argv[2],"--npc");
     if((argc!=2 && !alternate) || !director_open(argv[1],NULL,stderr) || !campaign_bounds_open(argv[1]))return 1;
+    visited=calloc(prog.h.messages+1,1);
+    if(!visited)return 2;
     if(!verify_saved_objectives(argv[1])){
         fprintf(stderr,"Incorrect legacy objective recovery in %s\n",argv[1]);
         return 6;
     }
-    visited=calloc(prog.h.messages+1,1);
+    if(!verify_particle_bindings())return 7;
+    if(!verify_window_activation(argv[1]))return 8;
+    // The scene probe intentionally runs a complete authored camera event.
+    // Reset the director before the independent event-table traversal.
+    if(!strcmp(argv[1],"p1_l3b-4")){
+        director_close();if(!director_open(argv[1],NULL,stderr))return 1;
+    }
     EntityState *initial=malloc(director.count*sizeof *initial);
     if(!visited || !initial)return 2;
     if(!strcmp(argv[1],"tutorial") && !verify_script_clock())return 5;

@@ -46,6 +46,19 @@ static int closest(Point p,unsigned room) {
     }
     return best;
 }
+bool campaign_nav_recover_below_room(Point *feet,unsigned room){
+    float lowest=FLT_MAX,cost=FLT_MAX;int best=-1;
+    for(unsigned i=0;i<count;i++){
+        const Node *n=nodes+i;if(n->room!=room)continue;
+        lowest=fminf(lowest,n->pos.y-1.f);
+        float x=n->pos.x-feet->x,z=n->pos.z-feet->z,d=x*x+z*z;
+        if(d<cost){cost=d;best=i;}
+    }
+    // Only repair a saved scripted actor already below every navigation floor.
+    // Ordinary falls and jumps within the room retain their saved motion.
+    if(best<0 || feet->y>=lowest-2.f)return false;
+    *feet=nodes[best].pos;feet->y-=1.f;return true;
+}
 static bool connected(unsigned a,unsigned b) {
     for(unsigned i=0;i<DIRECTOR_EXITS;i++) if(exit_owner[i]>=0 && director.exits[i]) {
         const EntityDef *e=director.def+exit_owner[i];if(e->pair>=DIRECTOR_EXITS) continue;

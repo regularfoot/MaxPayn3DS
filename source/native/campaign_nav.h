@@ -9,6 +9,7 @@ typedef bool (*NavPassage)(uint16_t *room,Point *from,unsigned destination,Point
 void campaign_nav_guard(NavPassage guard);
 void campaign_nav_reset(NavAgent *agent);
 void campaign_nav_event(NavAgent *agent,const char *op);
+bool campaign_nav_recover_below_room(Point *feet,unsigned room);
 bool campaign_nav_step(NavAgent *agent,Point *from,uint16_t *room,Point target,unsigned target_room,
                        float dt,float stride,unsigned visible_room,float *yaw,bool crouched);
 #endif

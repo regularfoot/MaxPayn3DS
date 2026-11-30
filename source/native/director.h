@@ -58,6 +58,7 @@ static inline bool director_needs_target(unsigned id){
     return director.requires_combat_target && director.requires_combat_target[id] && director.state[id].aim>=director.count;
 }
 bool director_has_text(const char *name);
+const char *director_particle_bone(unsigned owner,const char *effect);
 float director_prop_travel(void);
 unsigned director_find(const char *name);
 void director_transfer_weapon(const char *actor,const char *weapon);

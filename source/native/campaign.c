@@ -210,7 +210,10 @@ static void action(unsigned id,const char *op,const char *const *args,unsigned c
     if(paths && id<director.count)campaign_nav_event(paths+id,op);
     if(visuals && id<director.count){
         ActorExtra *extra=visuals+id;
-        if(!strcmp(op,"c_teleport"))extra->jump=(Jump){0};
+        if(!strcmp(op,"c_teleport")){
+            extra->jump=(Jump){0};extra->air_velocity=(HorizontalVelocity){0};
+            extra->dodge_remaining=0;
+        }
         if(!strcmp(op,"c_patrol") && count>1){
             extra->patrol_count=0;extra->waypoint=0;
             for(unsigned i=0;i+1<count && i<6;i++){
@@ -238,7 +241,9 @@ static void action(unsigned id,const char *op,const char *const *args,unsigned c
         for(unsigned i=1;i<GAME_MODES;i++)if(!strcmp(args[1],mode_ids[i]) && !save_unlock_mode(i))
             ui_notice(MP_TEXT("Не удалось записать открытый режим","Could not save the unlocked mode"));
     }
-    if(!strcmp(op,"ps_starteffect") || !strcmp(op,"ps_stopallemissions"))particles_event(id,op,args[0]);
+    if(!strcmp(op,"ps_starteffect"))
+        particles_event(id,op,count?args[0]:"",count>1?args[1]:"");
+    else if(!strcmp(op,"ps_stopallemissions"))particles_event(id,op,"",count?args[0]:"");
     if(!strcmp(op,"mphm_changehudvisibility") || !strcmp(op,"mphm_enablehud"))hud_dirty=true;
     if(!strcmp(op,"gm_setplayercontrolledslowmotion")){if(!director.player_slow)inventory.slow=false;hud_dirty=true;}
     if(!strcmp(op,"gm_resetlevelitems")){memset(journal_state.items,0,sizeof journal_state.items);hud_dirty=true;}
@@ -1340,6 +1345,7 @@ void campaign_prepare_weapon_effects(unsigned visible,unsigned count){
     for(unsigned instance=0;instance<=count;instance++){
         unsigned id=instance?actor_ids[instance-1]:0;
         MotionStyle *s=styles+id;
+        if(visible&(1u<<instance))particles_attach_actor(id,instance);
         if(!(visible&(1u<<instance)) || (!s->weapon_effect[0] && !s->weapon_effect[1]) || s->gun<0 || s->hidden)continue;
         const Player *body=instance?&actors[id].body:motion_player;
         float cs=cosf(body->yaw),sn=sinf(body->yaw);
@@ -1878,7 +1884,10 @@ static bool restore_state(const SaveHeader *h,const Checkpoint *c,Player *p,Jump
         for(unsigned i=0;i<3;i++)if(!memchr(extra->journal.items[i],0,sizeof extra->journal.items[i]))return false;
         if(!memchr(extra->journal.caption,0,sizeof extra->journal.caption) || !isfinite(extra->journal.seconds) ||
            !isfinite(extra->speed_remaining) || !isfinite(extra->speed_target))return false;
-        if(c->version>=4){memcpy(particle_sources,extra+1,sizeof particle_sources);if(!particles_valid())return false;}
+        if(c->version>=4){
+            memcpy(particle_sources,extra+1,sizeof particle_sources);if(!particles_valid())return false;
+            particles_restore_bindings();
+        }
         if(c->version>=5){
             const uint8_t *tail=(const uint8_t*)(extra+1)+sizeof particle_sources;director.player_slow=*tail!=0;
             if(c->version>=6){
@@ -1920,6 +1929,20 @@ static bool restore_state(const SaveHeader *h,const Checkpoint *c,Player *p,Jump
     // Older saves recorded a single flag even when a different weapon was drawn.
     if(c->version<9)inventory.infinite_ammo=0;
     director_restore_poses();
+    // Repair an already saved failed stunt only when its protected story actor
+    // is below every floor in its room. Do not snap live cinematic jumps or
+    // ordinary enemies back onto navigation while the game is running.
+    if(director.controls)for(unsigned id=1;id<director.count;id++){
+        EntityState *e=director.state+id;ActorExtra *v=visuals+id;
+        if(!(director.def[id].flags&4) || !e->enabled || e->dead || e->hostile || !e->invulnerable ||
+           e->target>=director.count || !v->jump.airborne || v->dodge_remaining>0)continue;
+        Point before=e->position;
+        if(!campaign_nav_recover_below_room(&e->position,e->room))continue;
+        v->jump=(Jump){0};v->air_velocity=(HorizontalVelocity){0};
+        actors[id].body.position=e->position;campaign_nav_reset(paths+id);
+        if(log_file)fprintf(log_file,"RECOVERY scripted_actor=%s room=%u from=%.3f,%.3f,%.3f to=%.3f,%.3f,%.3f\n",
+            director_text(director.def[id].name),e->room,before.x,before.y,before.z,e->position.x,e->position.y,e->position.z);
+    }
     return enter(director.state[0].room);
 }
 static void restart_frame_clock(APT_HookType event,void *context){

@@ -60,6 +60,17 @@ static uint16_t text_id(const char *name){
     return prog.text_slots?prog.text_slots[string_slot(name)]:DIRECTOR_NONE;
 }
 bool director_has_text(const char *name){return text_id(name)!=DIRECTOR_NONE;}
+const char *director_particle_bone(unsigned owner,const char *effect){
+    if(owner>=director.count)return "";
+    uint16_t op=text_id("ps_starteffect"),bone=DIRECTOR_NONE;
+    for(unsigned i=0;i<prog.h.messages;i++){
+        const Message *m=prog.messages+i;
+        if(m->op!=op || m->target!=director.def[owner].name || m->count<2 || strcmp(director_text(m->args[0]),effect))continue;
+        if(bone!=DIRECTOR_NONE && bone!=m->args[1])return "";
+        bone=m->args[1];
+    }
+    return director_text(bone);
+}
 
 static void remember_objective(uint16_t *candidate,uint16_t key){
     if(!key || key==DIRECTOR_NONE)return;
@@ -199,8 +210,8 @@ static bool needs_scripted_opponent(const EntityDef *d){
 }
 static bool find_scripted_combatants(void){
     prog.nonreactive=text_id("nonreactive");
-    unsigned machine=text_id("c_setstatemachine"),idle=text_id("idle");
-    if(prog.nonreactive!=DIRECTOR_NONE && idle!=DIRECTOR_NONE){
+    unsigned machine=text_id("c_setstatemachine"),idle=text_id("idle"),watch=text_id("idleuntilenemyseen");
+    if(prog.nonreactive!=DIRECTOR_NONE && (idle!=DIRECTOR_NONE || watch!=DIRECTOR_NONE)){
         prog.scripted_wakeup=calloc(director.count,sizeof(*prog.scripted_wakeup));
         if(!prog.scripted_wakeup)return false;
         for(unsigned owner=0;owner<director.count;owner++){
@@ -209,7 +220,7 @@ static bool find_scripted_combatants(void){
                 const Event *e=prog.events+i;
                 for(unsigned j=e->first;j<e->first+e->count;j++){
                     const Message *m=prog.messages+j;
-                    if(m->op!=machine || !m->count || m->args[0]!=idle)continue;
+                    if(m->op!=machine || !m->count || (m->args[0]!=idle && m->args[0]!=watch))continue;
                     unsigned id=prog.by_name[m->target];
                     if(id && id<director.count && id!=owner && (prog.def[id].flags&4))
                         prog.scripted_wakeup[id]=true;
@@ -553,6 +564,8 @@ static void execute(const Message *m,unsigned owner) {
         else if(!strcmp(op,"c_setinfiniteammo")) st->infinite_ammo=truth(args[1]);
         else if(!strcmp(op,"c_setstatemachine")) {
             if(strncmp(arg,"delay",5) && strncmp(arg,"single",6)){
+                if(target!=owner && prog.scripted_wakeup && prog.scripted_wakeup[target] &&
+                   st->ai==prog.nonreactive && st->aim>=director.count && arg0!=prog.nonreactive)st->activated=false;
                 st->ai=arg0;st->hostile=strstr(arg,"combat") || strstr(arg,"shoot");
             }
         }
@@ -787,7 +800,9 @@ void director_tick(float dt) {
         bool playing=s->clip!=DIRECTOR_NONE && !s->paused;
         float previous_time=s->time;
         if(playing) s->time=fmaxf(0,fminf(clip->seconds,s->time+(s->reverse?-elapsed:elapsed)));
-        float t=fmaxf(0,fminf(1,s->time/fmaxf(.001f,clip->seconds)));
+        // Tiny authored clips are often event relays, not visual movement.
+        // A minimum divisor left those relays permanently short of the end.
+        float t=clip->seconds>0?fmaxf(0,fminf(1,s->time/clip->seconds)):(s->reverse?0:1);
         unsigned prop=prog.def[i].prop;
         PropMotion *m=motion+prop;
         Affine candidate=clip_transform(s->pose_clip,t);
@@ -797,7 +812,8 @@ void director_tick(float dt) {
             // alone let a fast leaf cross the capsule between two updates.
             for(unsigned step=1;step<8 && !blocked;step++){
                 float time=previous_time+(s->time-previous_time)*(step/8.f);
-                blocked=prop_motion_blocked(prop,s->room,clip_transform(s->pose_clip,time/fmaxf(.001f,clip->seconds)));
+                float phase=clip->seconds>0?time/clip->seconds:t;
+                blocked=prop_motion_blocked(prop,s->room,clip_transform(s->pose_clip,phase));
             }
             if(!blocked && m->panel && !m->damaging && previous_time==0 && !s->reverse && clip->seconds>0){
                 // Check the full swing before an interactive panel starts opening.
@@ -817,7 +833,7 @@ void director_tick(float dt) {
         }
         m->blocked=false;m->active=false;m->local=candidate;
         for(unsigned j=0;j<12;j++)if(fabsf(candidate.v[j]-identity.v[j])>.00001f)m->active=true;
-        if(playing && ((s->reverse && t==0) || (!s->reverse && (t==1 || clip->seconds<=0)))) {
+        if(playing && (s->reverse?s->time<=0:s->time>=clip->seconds)) {
             bool reverse=s->reverse;s->clip=DIRECTOR_NONE;
             dispatch(i,reverse?EV_RETURN:EV_ARRIVE,clip->name);
         }

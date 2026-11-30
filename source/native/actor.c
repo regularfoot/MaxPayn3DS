@@ -795,6 +795,18 @@ bool actor_projectile_frame(const Player *p,const Animation *a,const char *name,
     *origin=(Point){p->position.x+c*frame.row[0][3]+s*frame.row[2][3],p->position.y+frame.row[1][3],p->position.z-s*frame.row[0][3]+c*frame.row[2][3]};
     return true;
 }
+bool actor_emitter_frame(unsigned slot,unsigned owner,const char *name,Point *origin,Point *forward,Point *up){
+    if(slot>CAST_SLOTS || !pose_blends[slot].valid || pose_blends[slot].entity!=owner)return false;
+    const char *const names[]={"neck","head","pelvis"};unsigned i=0;
+    while(i<3 && strcmp(name,names[i]))i++;
+    if(i==3)return false;
+    unsigned joint=hit_bones[i];
+    Matrix frame=bone_compose_frame(pose_blends[slot].displayed+joint,bone_rest+joint);
+    *origin=(Point){frame.row[0][3],frame.row[1][3],frame.row[2][3]};
+    *forward=(Point){frame.row[0][2],frame.row[1][2],frame.row[2][2]};
+    *up=(Point){frame.row[0][1],frame.row[1][1],frame.row[2][1]};
+    return true;
+}
 Point actor_hand_point(const Player *p,const Animation *a,bool left,Point offset) {
     Pose pose_data=pose(a,p->pitch);
     Matrix gun=bone(&pose_data,max_rig.mesh.socket,NULL);

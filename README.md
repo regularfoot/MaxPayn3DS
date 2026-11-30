@@ -1,6 +1,6 @@
 # MaxPayn3DS
 
-**MaxPayn3DS** is a fan-made native Max Payne port for **Old 3DS and New 3DS**, playable through the Homebrew Launcher. Version **0.2.6** corrects cinematic train-jump momentum and thin floor-sensor contacts, keeps short ambient loops in memory, and adds verified save writes with retries for failed background checkpoints. Save slots now show their chapter as well as the room. [Full changelog](CHANGELOG.md)
+**MaxPayn3DS** is a fan-made native Max Payne port for **Old 3DS and New 3DS**, playable through the Homebrew Launcher. Version **0.2.7** fixes the black screen after the Part II prologue nightmare, restores scripted NPC activation and outdoor breath effects, and moves the interaction indicator away from the aiming dot. The reported nightmare scene now completes on a physical 3DS. [Full changelog](CHANGELOG.md)
 
 ![MaxPayn3DS on Nintendo 3DS](docs/maxpayn3ds-poster.png)
 
@@ -110,6 +110,8 @@ If your disc has English objective strings but you use a Russian interface, an o
 The second source must also be your own extracted Xbox copy. The voice packer converts its sound definitions and comic narration locally, adds language-marked audio variants, and deduplicates identical PCM data. No voice recordings, game tables, comics, or converted game data are supplied by this repository. For an English base with optional Russian speech, use `MP_LANG=en` and `VOICE_LANGUAGE=ru` with your Russian disc as `VOICE_DISC`. Re-run asset preparation when adding or changing a second voice source.
 
 ## Testing status
+
+For 0.2.7, the tester confirmed that the previously blocked Part II prologue scene completes on a physical 3DS. An Old 3DS profile in Azahar replayed the scene from a copy of the console save before the door through the next chapter’s opening and return of control; a save already stuck in the scene also progressed. Targeted native replays covered the train chase and both final rooftop cinematics. Automatic checks covered 15,306 forward/reverse animation-endpoint cases across all 69 maps, every level opening, the original event tables, and all 67 campaign transitions. Of 141 cinematic start points, 129 completed in isolation, eight more completed in their level openings, and three required native emulator context. One unreferenced original camera chain was left unchanged. These checks verify script progression and completion, not the visual correctness of every cutscene. Packaging now runs the endpoint and level-opening regressions automatically.
 
 For 0.2.6, targeted Azahar checks on the Old 3DS profile covered Max and Vinnie landing on the Chapter 7 roof, the window-entry floor sensor, all four first-page manual save slots, a failed background checkpoint followed by a successful retry, and both washing-machine sound emitters. Standing and crouched contact checks also cover zero-thickness sensors; the campaign suite covers all 67 level transitions. Saving and loading are also confirmed working on a physical Old 3DS by the tester. The release retains detailed checkpoint/load logging for any further reports.
 

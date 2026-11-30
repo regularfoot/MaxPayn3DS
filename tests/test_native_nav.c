@@ -63,6 +63,13 @@ int main(void){
         assert(campaign_nav_step(&a,&from,&room,target,0,.05f,.19f,0,&yaw,false));
         assert(fabsf(from.x-2.19f)<.0001f && yaw>0); // Towards the new target, not the cached node behind him.
     }
+    from=(Point){1.1f,-40.f,0};
+    assert(campaign_nav_recover_below_room(&from,0));
+    assert(from.x==1 && from.y==0 && from.z==0);
+    from=(Point){1.1f,-1.f,0};
+    assert(!campaign_nav_recover_below_room(&from,0) && from.y==-1);
+    from=(Point){1.1f,-40.f,0};
+    assert(!campaign_nav_recover_below_room(&from,2));
     campaign_nav_close();
     puts("New script orders and teleports discard old routes even when the destination room is unchanged.");
     puts("AI waits for a physical doorway, resumes after opening and preserves scripted blocking.");

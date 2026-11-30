@@ -49,6 +49,7 @@ void actor_draw(const Animation *anim,unsigned instance,bool unarmed,const C3D_M
 #endif
 Point actor_attachment(const Player *p,const Animation *a,bool hand);
 bool actor_projectile_frame(const Player *p,const Animation *a,const char *name,Point *origin,Point axes[3]);
+bool actor_emitter_frame(unsigned slot,unsigned owner,const char *name,Point *origin,Point *forward,Point *up);
 Point actor_muzzle(const Player *p, const Animation *anim);
 Point actor_hand_muzzle(const Player *p,const Animation *anim,bool left);
 Point actor_hand_point(const Player *p,const Animation *anim,bool left,Point offset);
