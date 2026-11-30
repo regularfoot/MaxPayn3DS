@@ -2025,6 +2025,7 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
             async_log_watch(NULL);
             finish_autosave();
             int retry_slot=save_latest(automatic_slot);
+            if(log_file)fprintf(log_file,"RETRY stage=%s slot=%d\n",stage,retry_slot);
             if(retry_slot>=0){ui_save_slot=(unsigned)retry_slot;*next=UI_LOAD;}
             else snprintf(following,64,"%s",stage);
             break;
@@ -2649,6 +2650,7 @@ done:
 }
 bool campaign_play(const char *stage,int load_slot,UiChoice *next,FILE *journal) {
     game_run=(GameRun){.mode=load_slot<0 && strcmp(stage,"tutorial") && strcmp(stage,"end_combat")?selected_mode:FUGITIVE};
+    save_begin_run();
     if(load_slot<0)retry_deaths=0;
     log_file=journal;journal_state=(Journal){0};inventory=(Inventory){.equipped=-1,.zoom=1,.bullet_time=1};health_fraction=1;
     char current[64],following[64];

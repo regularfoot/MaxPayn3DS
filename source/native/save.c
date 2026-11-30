@@ -2,13 +2,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef __3DS__
-#include <3ds/archive.h>
-#include <3ds/result.h>
-#else
-#include <sys/stat.h>
-#endif
-
 // Global generations fit in the existing header and follow legacy per-slot
 // generations even when loaded by an older build. The tag distinguishes them
 // from legacy counters which cannot tell us the order across slots.
@@ -73,92 +66,54 @@ static bool check_payload(const char *name,const SaveHeader *h,bool *intact) {
     *intact=ok && hash==h->crc;
     return ok;
 }
+static int loadable_bank(unsigned slot,SaveHeader *h) {
+    int newest_bank=newest(slot,h);
+    if(newest_bank<0)return -1;
+    for(unsigned i=0;i<2;i++){
+        int bank=(newest_bank+i)%2;
+        char name[64];path(name,slot,bank);
+        bool intact;
+        if((!i || inspect(name,h)) && check_payload(name,h,&intact) && intact)return bank;
+    }
+    return -1;
+}
 bool save_loadable(unsigned slot){
     SaveHeader h;
-    int bank=newest(slot,&h);
-    if(bank<0)return false;
-    for(unsigned i=0;i<2;i++){
-        char name[64];
-        path(name,slot,(bank+i)%2);
-        bool intact;
-        if(inspect(name,&h) && check_payload(name,&h,&intact) && intact)return true;
-    }
-    return false;
-}
-typedef struct {
-    SaveHeader header;
-    uint64_t modified;
-    int bank;
-} SaveCandidate;
-
-static uint64_t save_modified(const char *name) {
-#ifdef __3DS__
-    u64 modified=0;
-    return R_SUCCEEDED(archive_getmtime(name,&modified))?modified:0;
-#else
-    struct stat info;
-    return !stat(name,&info) && info.st_mtime>0?(uint64_t)info.st_mtime:0;
-#endif
+    return loadable_bank(slot,&h)>=0;
 }
 
 unsigned save_autosave_slot(const char *stage) {
     return !strcmp(stage,"tutorial")?SAVE_TRAINING:!strcmp(stage,"end_combat")?SAVE_BONUS:0;
 }
 
-int save_latest(unsigned automatic_slot) {
-    if(automatic_slot && automatic_slot!=SAVE_TRAINING && automatic_slot!=SAVE_BONUS)return -1;
-    SaveCandidate candidates[SAVE_BONUS+1];
-    char name[64];
-    for(unsigned slot=0;slot<=SAVE_BONUS;slot++){
-        SaveCandidate *c=candidates+slot;
-        c->bank=slot<SAVE_COUNT || slot==automatic_slot?newest(slot,&c->header):-1;
-        if(c->bank<0)continue;
-        if(save_autosave_slot(c->header.stage)!=automatic_slot){
-            // A manual slot may have been overwritten by another mode. Its
-            // previous bank is available only if the current write is damaged.
-            int other=1-c->bank;
-            SaveHeader fallback;
-            path(name,slot,other);
-            if(!inspect(name,&fallback) || save_autosave_slot(fallback.stage)!=automatic_slot){
-                c->bank=-1;continue;
-            }
-            bool intact;
-            path(name,slot,c->bank);
-            if(check_payload(name,&c->header,&intact) && intact){c->bank=-1;continue;}
-            c->bank=other;c->header=fallback;
-        }
-        path(name,slot,c->bank);
-        c->modified=save_modified(name);
-    }
-    for(;;){
-        int ordered=-1,legacy=-1;
-        for(unsigned slot=0;slot<=SAVE_BONUS;slot++){
-            const SaveCandidate *c=candidates+slot;
-            if(c->bank<0)continue;
-            uint32_t generation=c->header.generation;
-            if(ordered_generation(generation)){
-                if(ordered<0 || later_generation(generation,candidates[ordered].header.generation) ||
-                   (generation==candidates[ordered].header.generation && c->modified>candidates[ordered].modified))ordered=slot;
-            }else if(legacy<0 || c->modified>candidates[legacy].modified)legacy=slot;
-        }
-        int slot=ordered;
-        // An older build may also have written a legacy save after a modern save.
-        if(legacy>=0 && (ordered<0 || (candidates[ordered].modified &&
-           candidates[legacy].modified>candidates[ordered].modified)))slot=legacy;
-        if(slot<0)return -1;
-        SaveCandidate *c=candidates+slot;
-        path(name,slot,c->bank);
-        bool intact;
-        if(check_payload(name,&c->header,&intact) && intact)return slot;
+// The worker is drained before a load, a manual write or a death retry.
+// Only successful reads and completed writes belong to this playthrough.
+typedef struct { unsigned slot,bank;uint32_t generation; } RetryPoint;
+static RetryPoint retry_points[2*(SAVE_BONUS+1)];
+static unsigned retry_count;
 
-        int other=1-c->bank;
-        path(name,slot,other);
-        SaveHeader fallback;
-        if(inspect(name,&fallback) && save_autosave_slot(fallback.stage)==automatic_slot &&
-           check_payload(name,&fallback,&intact) && intact)
-            *c=(SaveCandidate){fallback,save_modified(name),other};
-        else c->bank=-1;
+void save_begin_run(void) {
+    retry_count=0;
+}
+
+static void remember_point(unsigned slot,unsigned bank,uint32_t generation) {
+    unsigned i=0;
+    while(i<retry_count && (retry_points[i].slot!=slot || retry_points[i].bank!=bank))i++;
+    // At most one entry per physical bank, including when a slot is overwritten.
+    if(i==retry_count)retry_count++;
+    memmove(retry_points+1,retry_points,i*sizeof(*retry_points));
+    retry_points[0]=(RetryPoint){slot,bank,generation};
+}
+
+int save_latest(unsigned automatic_slot) {
+    for(unsigned i=0;i<retry_count;i++){
+        const RetryPoint *p=retry_points+i;
+        SaveHeader h;
+        int bank=loadable_bank(p->slot,&h);
+        if(bank==(int)p->bank && h.generation==p->generation &&
+           save_autosave_slot(h.stage)==automatic_slot)return (int)p->slot;
     }
+    return -1;
 }
 
 void *save_read(unsigned slot,SaveHeader *h) {
@@ -169,7 +124,9 @@ void *save_read(unsigned slot,SaveHeader *h) {
         FILE *f=fopen(name,"rb");if(!f) continue;
         void *data=malloc(h->bytes);
         bool ok=data && !fseek(f,sizeof(*h),SEEK_SET) && fread(data,1,h->bytes,f)==h->bytes && save_hash(data,h->bytes)==h->crc;
-        fclose(f);if(ok) return data;free(data);
+        fclose(f);
+        if(ok){remember_point(slot,(bank+i)%2,h->generation);return data;}
+        free(data);
     }
     return NULL;
 }
@@ -194,18 +151,20 @@ bool save_write(unsigned slot,const char *stage,const char *room,uint32_t sig,co
     SaveHeader old={0},h={.tag={'M','P','S','1'},.signature=sig,.bytes=size,.crc=save_hash(data,size)};
     int current=newest(slot,&old);h.generation=next_generation();
     snprintf(h.stage,sizeof h.stage,"%s",stage);snprintf(h.room,sizeof h.room,"%s",room);
-    char name[64];path(name,slot,current==0?1:0);
+    unsigned bank=current==0?1:0;
+    char name[64];path(name,slot,bank);
     SaveHeader fallback;
     if(current>=0 && inspect(name,&fallback)) {
         char latest[64];path(latest,slot,(unsigned)current);
         bool intact;
         if(!check_payload(latest,&old,&intact))return false;
         // Keep the fallback when the newest bank already has a damaged payload.
-        if(!intact)path(name,slot,(unsigned)current);
+        if(!intact){bank=(unsigned)current;path(name,slot,bank);}
     }
     FILE *f=fopen(name,"wb");if(!f) return false;
     bool ok=fwrite(&h,sizeof h,1,f)==1 && fwrite(data,1,size,f)==size && fflush(f)==0;
     if(fclose(f)!=0) ok=false;
+    if(ok)remember_point(slot,bank,h.generation);
     return ok;
 }
 

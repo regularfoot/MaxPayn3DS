@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <utime.h>
 
 FILE *campaign_file(const char *name) {
@@ -67,38 +68,49 @@ static void write_legacy(const char *path,unsigned generation,time_t modified) {
 
 static void verify_latest_checkpoint(void) {
     const char data[]="state";
-    assert(save_latest(0)==-1 && save_latest(SAVE_TRAINING)==-1);
-    write_legacy("sdmc:/3ds/maxpayne/save00a.dat",19,1000000000);
-    write_legacy("sdmc:/3ds/maxpayne/save03a.dat",1,1000000010);
-    assert(save_latest(0)==3);
+    SaveHeader header;
+    write_legacy("sdmc:/3ds/maxpayne/save03a.dat",1,time(NULL)+86400);
+    assert(save_write(0,"p1_l3-2","previous game",42,data,sizeof data));
+    assert(save_write(1,"p1_l3-2","previous quicksave",42,data,sizeof data));
+    save_begin_run();
+    assert(save_latest(0)==-1);
 
-    assert(save_write(0,"p1_l1-2","startroom",42,data,sizeof data));
+    // Loading an old manual save anchors this run even with newer slots on the card.
+    char *loaded=save_read(3,&header);
+    assert(loaded && !strcmp(header.room,"p5"));free(loaded);
+    assert(save_latest(0)==3);
+    assert(!save_read(11,&header) && save_latest(0)==3);
+    // Browsing the load menu must not select a different retry point.
+    assert(save_info(0,&header) && save_loadable(1) && save_latest(0)==3);
+    assert(save_write(0,"p1_l1-1","checkpoint",42,data,sizeof data));
     assert(save_latest(0)==0);
-    assert(save_write(3,"p1_l1-1","p5",42,data,sizeof data));
-    assert(save_latest(0)==3);
-    // Metadata resolves the order even when files share a timestamp.
-    struct utimbuf same_time={.actime=1000000020,.modtime=1000000020};
-    assert(utime("sdmc:/3ds/maxpayne/save00b.dat",&same_time)==0);
-    assert(utime("sdmc:/3ds/maxpayne/save03b.dat",&same_time)==0);
-    assert(save_latest(0)==3);
+    assert(save_write(1,"p1_l1-1","quick",42,data,sizeof data));
+    assert(!save_write(0,"p1_l1-1","failed",42,data,0) && save_latest(0)==1);
+    assert(save_write(4,"p1_l1-1","manual",42,data,sizeof data) && save_latest(0)==4);
 
+    assert(save_info(4,&header));damage_checkpoint(4,header.generation);
+    assert(save_latest(0)==1);
+    // Slot 1's fallback belongs to the previous game, so use the current checkpoint.
+    assert(save_info(1,&header));damage_checkpoint(1,header.generation);
+    assert(save_loadable(1) && save_latest(0)==0);
+    assert(save_write(0,"p1_l1-2","next checkpoint",42,data,sizeof data));
+    assert(save_info(0,&header));damage_checkpoint(0,header.generation);
+    assert(save_latest(0)==0);
+    loaded=save_read(0,&header);
+    assert(loaded && !strcmp(header.room,"checkpoint"));free(loaded);
+
+    save_begin_run();
+    assert(save_latest(0)==-1);
+    loaded=save_read(3,&header);
+    assert(loaded && !strcmp(header.room,"p5"));free(loaded);
+    assert(save_latest(0)==3);
     assert(save_write(SAVE_TRAINING,"tutorial","startroom",42,data,sizeof data));
     assert(save_write(SAVE_BONUS,"end_combat","startroom",42,data,sizeof data));
-    assert(save_loadable(SAVE_TRAINING) && save_loadable(SAVE_BONUS));
     assert(save_latest(0)==3 && save_latest(SAVE_TRAINING)==SAVE_TRAINING && save_latest(SAVE_BONUS)==SAVE_BONUS);
-    assert(save_write(2,"tutorial","startroom",42,data,sizeof data));
-    assert(save_latest(0)==3 && save_latest(SAVE_TRAINING)==2);
-    SaveHeader latest;
-    assert(save_info(3,&latest));
-    damage_checkpoint(3,latest.generation);
-    assert(save_latest(0)==0);
-    write_legacy("sdmc:/3ds/maxpayne/save01a.dat",1,1000000030);
-    assert(save_latest(0)==1);
-    assert(save_write(1,"tutorial","startroom",42,data,sizeof data));
-    assert(save_latest(0)==0 && save_latest(SAVE_TRAINING)==1);
-    assert(save_info(1,&latest));
-    damage_checkpoint(1,latest.generation);
-    assert(save_latest(0)==1 && save_latest(SAVE_TRAINING)==2);
+    assert(save_write(3,"tutorial","training manual",42,data,sizeof data));
+    assert(save_latest(0)==-1 && save_latest(SAVE_TRAINING)==3);
+    assert(save_info(3,&header));damage_checkpoint(3,header.generation);
+    assert(save_latest(0)==3 && save_latest(SAVE_TRAINING)==SAVE_TRAINING);
 }
 
 int main(void) {

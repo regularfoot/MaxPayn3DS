@@ -17,7 +17,8 @@ bool save_completion(void);
 bool save_info(unsigned slot,SaveHeader *header);
 bool save_loadable(unsigned slot);
 unsigned save_autosave_slot(const char *stage);
-// Pass the current mode's autosave slot. A negative result means no intact save.
+void save_begin_run(void);
+// Most recent intact save actually loaded or written in this run for the mode.
 int save_latest(unsigned automatic_slot);
 void *save_read(unsigned slot,SaveHeader *header);
 bool save_write(unsigned slot,const char *stage,const char *room,uint32_t signature,const void *data,size_t size);

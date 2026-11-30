@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.5 — 2026-11-30
+
+- Fixed death and scripted-failure retries loading a save from another playthrough or chapter. Retrying now returns to the save loaded for the current run, or the latest successfully completed autosave, quicksave or manual save made during that run.
+- Retry selection follows successful save operations, including background checkpoints, so copied files and differing console clocks cannot redirect it. Campaign, tutorial and Last Challenge retry points stay scoped to their mode.
+- If a saved bank is damaged, retry checks its checksum and uses an intact point from the current run. Failed writes and browsing the load menu do not change the retry point. Existing save files remain compatible.
+
+On a copy of console saves, Azahar on the Old 3DS profile reproduced the 0.2.4 failure from Chapter 5 to Chapter 1. The fix restored the exact loaded coordinates after death and the new coordinates after a subsequent background autosave. Pause-menu Y and Load Game → Quicksave restored the same position. Save regression checks cover legacy and future-dated files, failed writes, damaged banks, mode isolation and starting a new run. Physical-console verification of this fix is pending.
+
 ## 0.2.4 — 2026-11-29
 
 - Max keeps his footing when stepping from a landing onto descending stairs and when crossing seams on sloped rubble. Stepping off a ledge with no reachable floor still starts a fall.
