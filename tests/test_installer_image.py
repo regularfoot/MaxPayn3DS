@@ -75,6 +75,14 @@ class BuilderTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'embedded game data'):
                 pack_3dsx({}, folder/'game.3dsx', engine)
 
+    def test_source_fingerprint_accepts_windows_line_endings(self):
+        with TemporaryDirectory() as scratch:
+            folder = Path(scratch); native = folder/'source/native'; native.mkdir(parents=True)
+            for source in (ROOT/'source/native').iterdir():
+                if source.suffix in ('.c', '.h', '.pica'):
+                    (native/source.name).write_bytes(source.read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'))
+            self.assertEqual(source_hash(folder), source_hash(ROOT))
+
     def test_image_selection(self):
         with TemporaryDirectory() as scratch:
             folder = Path(scratch)

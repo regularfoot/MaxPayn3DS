@@ -6,6 +6,7 @@ on:
       - 'installer/**'
       - 'scripts/**'
       - 'source/native/**'
+      - 'VERSION'
       - 'tests/test_installer_image.py'
       - '.github/workflows/installer.yml'
   pull_request:

@@ -10,7 +10,7 @@ def source_hash(root):
     digest=hashlib.sha256()
     for path in sorted((root/'source/native').iterdir()):
         if path.suffix in ('.c','.h','.pica'):
-            digest.update(path.name.encode()); digest.update(path.read_bytes())
+            digest.update(path.name.encode()); digest.update(path.read_bytes().replace(b'\r\n', b'\n'))
     return digest.hexdigest()
 
 
