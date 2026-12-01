@@ -146,9 +146,12 @@ The second source must also be your own extracted Xbox copy. The voice packer co
 ## Testing status
 
 The click-to-build scripts retain the existing embedded-data 3DSX format and
-leave gameplay, rendering and save code unchanged. macOS tool setup was checked
-with a freshly downloaded private Python environment. Automated Windows/macOS
-tool checks are included; detailed builder validation is recorded with the change.
+leave gameplay, rendering and save code unchanged. Automatic tool setup and
+builder checks passed on Windows and macOS. A complete NTSC conversion on macOS
+produced all 1,561 embedded resources byte-for-byte identical to the existing
+English 0.2.7 build. The resulting 3DSX replayed the Part II prologue through the
+next chapter and return of control in Azahar with an Old 3DS profile.
+[Windows/macOS checks](https://github.com/regularfoot/MaxPayn3DS/actions/runs/46630638238).
 
 For 0.2.7, the tester confirmed that the previously blocked Part II prologue scene completes on a physical 3DS. An Old 3DS profile in Azahar replayed the scene from a copy of the console save before the door through the next chapter’s opening and return of control; a save already stuck in the scene also progressed. Targeted native replays covered the train chase and both final rooftop cinematics. Automatic checks covered 15,306 forward/reverse animation-endpoint cases across all 69 maps, every level opening, the original event tables, and all 67 campaign transitions. Of 141 cinematic start points, 129 completed in isolation, eight more completed in their level openings, and three required native emulator context. One unreferenced original camera chain was left unchanged. These checks verify script progression and completion, not the visual correctness of every cutscene. Packaging now runs the endpoint and level-opening regressions automatically.
 
