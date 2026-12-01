@@ -1,0 +1,52 @@
+# Click-to-build tools
+
+Double-click `Install-Windows.bat` (64-bit Windows) or `Install-macOS.command`
+(Intel or Apple Silicon). Put one supported Xbox image named `max_payne.iso`
+or `max_payne.mdf` beside the launchers first. Extract the entire project ZIP.
+
+The result is the usual complete `installed/3ds/maxpayne/maxpayne.3dsx`, with
+all game resources embedded, plus `maxpayne.smdh`. Copy the `3ds` folder inside
+`installed` to the SD root. Keep saves and settings. There is no separate data
+file to install and no change to the game's loading, rendering or save code.
+
+The launchers download uv 0.13.10 from its official GitHub release, verify the
+archive SHA-256, and install a private Python 3.13 environment in `.installer/`.
+They do not require administrator privileges or change system Python.
+Pinned Python dependencies come from PyPI. FFmpeg comes from the imageio-ffmpeg
+wheel; its license files remain in the installed package.
+
+`sources.json` pins the same dade and max_payne_sdk source revisions used by
+the source-build instructions, with archive checksums. Their original MIT
+and GPLv3 license files are retained in `.installer/libraries/`. No Xbox data
+is downloaded or uploaded by the builder. Both supported PAL and NTSC revisions
+use the existing conversion scripts and language detection.
+
+`code/en/engine.bin` and `code/ru/engine.bin` are precompiled port-code inputs
+without RomFS or Xbox assets. They are not the finished game and should not be
+copied to the console. `code.json` records their hashes and source fingerprint.
+The builder appends and verifies an ordinary embedded level-3 RomFS, producing
+the same self-contained 3DSX format as the manual SDK build. To refresh the code
+inputs after changing native sources, a developer with the SDK installed runs:
+
+```sh
+make installer-code
+```
+
+Both launchers accept `--check-tools` to test their private tools without a disc.
+Advanced users may pass `--image /path/to/disc.iso`, `--disc /path/to/extracted`,
+or `--language en` / `--language ru`. Conversion steps are recorded privately;
+rerunning after an interruption resumes completed steps. Errors are recorded
+in `.installer/install.log`. The supported Xbox revisions are listed in the
+main README. First conversion needs at least 12 GiB free space and internet.
+
+Download sources:
+
+- uv: https://github.com/astral-sh/uv
+- Python portable builds: https://github.com/astral-sh/python-build-standalone
+- dade: https://github.com/Tatsh/dade
+- max_payne_sdk: https://github.com/m0nstr0/max_payne_ldb_importer
+- imageio-ffmpeg: https://github.com/imageio/imageio-ffmpeg
+- FFmpeg: https://ffmpeg.org/
+
+The image and all converted resources remain the user's private files.
+`.installer/`, `installed/` and disc images are ignored by Git.

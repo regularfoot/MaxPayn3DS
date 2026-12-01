@@ -1,0 +1,10 @@
+{
+  "dade": {
+    "url": "https://codeload.github.com/Tatsh/dade/zip/8fcd00aa194cfdbc1cee27fdf94c29502b012290",
+    "sha256": "08d5fa580538746763c8d0b438b4daaad95bd24cb6409ee938e751753a508c55"
+  },
+  "max_payne_sdk": {
+    "url": "https://codeload.github.com/m0nstr0/max_payne_ldb_importer/zip/708a64a3ff81c7ed645549ffcf3f451b91c5ba3d",
+    "sha256": "7e346143005b1c3417133009da12c378eaac39b6e8d3431e08fbf47baf77c8e8"
+  }
+}

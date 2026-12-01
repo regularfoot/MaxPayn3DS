@@ -1,0 +1,37 @@
+name: Installer checks
+on:
+  push:
+    paths:
+      - 'Install-*'
+      - 'installer/**'
+      - 'scripts/**'
+      - 'source/native/**'
+      - 'tests/test_installer_image.py'
+      - '.github/workflows/installer.yml'
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  portable-tools:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Windows launcher and conversion imports
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          call Install-Windows.bat --check-tools <nul
+          if errorlevel 1 exit /b 1
+          .installer\python\Scripts\python.exe tests\test_installer_image.py
+      - name: macOS launcher and conversion imports
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          printf '\n' | bash Install-macOS.command --check-tools
+          .installer/python/bin/python tests/test_installer_image.py

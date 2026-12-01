@@ -1,0 +1,6 @@
+numpy==2.5.5
+Pillow==13.0.0
+unicorn==2.1.4
+imageio-ffmpeg==0.8.2
+lz4==4.4.5
+certifi==2026.11.20

@@ -1,0 +1,19 @@
+{
+  "builder_format": 1,
+  "version": "0.2.7",
+  "source_sha256": "4efeaea653f8178cbf75c4de0557d7689d86e0dfb657c7d3f618d6884f519c36",
+  "languages": {
+    "en": {
+      "files": {
+        "engine.bin": "8f88cd73873303fa94eb2d02532523955446c38b6f7f15f0dd8fa8e520534fab",
+        "maxpayne.smdh": "d308fea4383e42558bb3cc7aae59eea7b1e3d539a2cee9923da951dbac40fba2"
+      }
+    },
+    "ru": {
+      "files": {
+        "engine.bin": "15e3dbc50c6af329455951b27911f961df754c79f645b346d43e16c5ca6afbe3",
+        "maxpayne.smdh": "e1dae3852b1d04aeba672a2ed2e37dc9e26a3655545930e1ccf4d95f121713a1"
+      }
+    }
+  }
+}

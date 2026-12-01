@@ -29,6 +29,8 @@ def lower_ui(archives, output, locale='ru'):
     health = health.crop(health.getbbox()).resize((34, 76), Image.Resampling.LANCZOS)
     font_path = os.getenv('MP_UI_FONT') or next((f for f in (
         '/System/Library/Fonts/Supplemental/Arial Narrow Bold.ttf',
+        str(Path(os.getenv('WINDIR', 'C:/Windows'))/'Fonts/arialbd.ttf'),
+        str(Path(os.getenv('WINDIR', 'C:/Windows'))/'Fonts/arial.ttf'),
         '/usr/share/fonts/truetype/dejavu/DejaVuSansCondensed-Bold.ttf',
         '/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf') if Path(f).exists()), None)
     if not font_path:

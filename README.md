@@ -58,7 +58,41 @@ Under **Options → Sound → Voice**, choose Russian or English when both audio
 
 Graphic-novel pages, lettering, and narration come from your Xbox copy. Press **A** to advance a page. **X** zooms into the original page and returns to the full view. In the zoomed view, use the **D-Pad** to pan. The supported PAL disc defaults to a Russian interface. The supported English NTSC disc defaults to English.
 
-## Build and install
+## Easy build — Windows and macOS
+
+The click-to-build scripts are in the **current repository ZIP**. They prepare a
+private Python environment and conversion tools automatically, then build the
+same **complete, self-contained 3DSX** used by previous releases. No separate
+game-data file is installed on the console.
+
+1. [Download the current project ZIP](https://github.com/regularfoot/MaxPayn3DS/archive/refs/heads/main.zip) and **extract the entire folder**.
+2. Put your supported Xbox image beside the launchers. Name it **`max_payne.iso`** or **`max_payne.mdf`**. Keep only one of these two images there. PC/Steam and PlayStation images are not supported.
+3. Double-click **`Install-Windows.bat`** on 64-bit Windows, or **`Install-macOS.command`** on macOS (Intel or Apple Silicon).
+4. Wait for **Ready!** First launch downloads tools; disc conversion can take a while. It needs an internet connection and at least 12 GiB free space. If interrupted, rerun the same launcher to resume completed conversion steps.
+5. Copy the **`3ds` folder inside `installed`** to the **root of your SD card**. Keep existing saves and settings, then launch MaxPayn3DS through HBL.
+
+The result contains `maxpayne.3dsx` and `maxpayne.smdh` in `3ds/maxpayne/`.
+All converted game resources remain inside the large `.3dsx`; the game’s resource
+loading and runtime code are unchanged by this build method.
+
+The supported Xbox PAL and NTSC revisions below are detected automatically. The
+base interface language follows the existing defaults (Russian for the supported
+PAL copy, English for NTSC). Advanced options are described in the
+[build-script documentation](installer/README.md).
+
+The scripts keep tools and work files in `.installer/` beside the project. They
+do not require administrator privileges or change system Python. Neither a
+compiler nor the 3DS SDK needs to be installed by the player: audited precompiled
+port code is included as a build input, without any Xbox resources.
+
+**Updating:** download the new project files and rerun the builder with your own
+image. Replace the completed `.3dsx` and `.smdh` on the SD card, keeping saves and
+settings. The existing manual source-build instructions remain available below.
+Original game data is not included in the repository or downloaded by the scripts.
+
+<a id="build-and-install"></a>
+
+## Build and install from source
 
 Install devkitARM, libctru, Citro3D, FFmpeg, liblz4, and Python 3.11 or newer with Pillow, NumPy, and Unicorn. Add the source directories of [dade](https://github.com/Tatsh/dade/tree/8fcd00aa194cfdbc1cee27fdf94c29502b012290) and [max_payne_sdk](https://github.com/m0nstr0/max_payne_ldb_importer/tree/708a64a3ff81c7ed645549ffcf3f451b91c5ba3d) to `PYTHONPATH`. Set `DEVKITPRO` to your SDK directory. On systems without a supported system font, set `MP_UI_FONT` to a TrueType font with Latin and Cyrillic glyphs.
 
@@ -110,6 +144,11 @@ If your disc has English objective strings but you use a Russian interface, an o
 The second source must also be your own extracted Xbox copy. The voice packer converts its sound definitions and comic narration locally, adds language-marked audio variants, and deduplicates identical PCM data. No voice recordings, game tables, comics, or converted game data are supplied by this repository. For an English base with optional Russian speech, use `MP_LANG=en` and `VOICE_LANGUAGE=ru` with your Russian disc as `VOICE_DISC`. Re-run asset preparation when adding or changing a second voice source.
 
 ## Testing status
+
+The click-to-build scripts retain the existing embedded-data 3DSX format and
+leave gameplay, rendering and save code unchanged. macOS tool setup was checked
+with a freshly downloaded private Python environment. Automated Windows/macOS
+tool checks are included; detailed builder validation is recorded with the change.
 
 For 0.2.7, the tester confirmed that the previously blocked Part II prologue scene completes on a physical 3DS. An Old 3DS profile in Azahar replayed the scene from a copy of the console save before the door through the next chapter’s opening and return of control; a save already stuck in the scene also progressed. Targeted native replays covered the train chase and both final rooftop cinematics. Automatic checks covered 15,306 forward/reverse animation-endpoint cases across all 69 maps, every level opening, the original event tables, and all 67 campaign transitions. Of 141 cinematic start points, 129 completed in isolation, eight more completed in their level openings, and three required native emulator context. One unreferenced original camera chain was left unchanged. These checks verify script progression and completion, not the visual correctness of every cutscene. Packaging now runs the endpoint and level-opening regressions automatically.
 

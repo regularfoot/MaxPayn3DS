@@ -15,16 +15,26 @@ MOVIES=('intro','credits','attract00','attract01')
 
 
 def pack(source, output):
-    library=ctypes.util.find_library('lz4')
-    if not library:
-        location=(Path(subprocess.check_output(['brew','--prefix','lz4'],text=True).strip())/'lib' if sys.platform=='darwin'
-                  else Path(subprocess.check_output(['pkg-config','--variable=libdir','liblz4'],text=True).strip()))
-        library=str(Path(location)/('liblz4.dylib' if sys.platform=='darwin' else 'liblz4.so'))
-    codec = ctypes.CDLL(library)
-    codec.LZ4_compress_default.argtypes = [ctypes.c_void_p,ctypes.c_void_p,ctypes.c_int,ctypes.c_int]
+    try:
+        from lz4.block import compress as lz4_compress
+        def encode(frame):return lz4_compress(frame, store_size=False)
+    except ImportError:
+        # Preserve the existing source-build path. The click installer uses the
+        # portable Python wheel, so Windows needs neither pkg-config nor a DLL.
+        library=ctypes.util.find_library('lz4')
+        if not library:
+            location=(Path(subprocess.check_output(['brew','--prefix','lz4'],text=True).strip())/'lib' if sys.platform=='darwin'
+                      else Path(subprocess.check_output(['pkg-config','--variable=libdir','liblz4'],text=True).strip()))
+            library=str(Path(location)/('liblz4.dylib' if sys.platform=='darwin' else 'liblz4.so'))
+        codec = ctypes.CDLL(library)
+        codec.LZ4_compress_default.argtypes = [ctypes.c_void_p,ctypes.c_void_p,ctypes.c_int,ctypes.c_int]
+        compressed = ctypes.create_string_buffer(codec.LZ4_compressBound(400*240*2))
+        def encode(frame):
+            n=codec.LZ4_compress_default(frame,compressed,len(frame),len(compressed))
+            if not n:raise ValueError('Could not compress frame')
+            return compressed.raw[:n]
     rate = 15
     frame_size = 400*240*2
-    compressed = ctypes.create_string_buffer(codec.LZ4_compressBound(frame_size))
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory() as directory:
         pcm = Path(directory)/'audio.pcm'
@@ -39,10 +49,9 @@ def pack(source, output):
             while frame := video.stdout.read(frame_size):
                 if len(frame)!=frame_size:raise ValueError('Truncated movie')
                 rotated=np.frombuffer(frame,'<u2').reshape(240,400)[::-1].T.tobytes()
-                n=codec.LZ4_compress_default(rotated,compressed,frame_size,len(compressed))
-                if not n:raise ValueError('Could not compress frame')
-                dst.write(struct.pack('<I',n))
-                dst.write(compressed.raw[:n])
+                encoded=encode(rotated)
+                dst.write(struct.pack('<I',len(encoded)))
+                dst.write(encoded)
                 dst.write(audio.read(2*22050//rate).ljust(2*22050//rate,b'\0'))
                 count+=1
             if video.wait()!=0 or not count:raise ValueError(source)

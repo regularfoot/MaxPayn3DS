@@ -22,3 +22,5 @@ assets/
 *.mds
 *.cia
 *.zip
+.installer/
+installed/

@@ -85,3 +85,9 @@ campaign-assets:
 
 native-full: native
 	DEVKITPRO="$(DEVKITPRO)" GAME_DISC="$(GAME_DISC)" $(ASSET_PYTHON) scripts/package_campaign.py "$(CAMPAIGN_DIR)" dist/native-full/3ds/maxpayne/maxpayne.3dsx
+
+.PHONY: installer-code
+installer-code:
+	DEVKITPRO="$(DEVKITPRO)" DEVKITARM="$(DEVKITARM)" MP_CODE_ONLY=1 MP_LANG=en $(ASSET_PYTHON) scripts/build_native.py
+	DEVKITPRO="$(DEVKITPRO)" DEVKITARM="$(DEVKITARM)" MP_CODE_ONLY=1 MP_LANG=ru $(ASSET_PYTHON) scripts/build_native.py
+	$(ASSET_PYTHON) scripts/bundle_builder_code.py
