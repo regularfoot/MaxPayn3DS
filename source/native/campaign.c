@@ -1616,7 +1616,9 @@ static void simulate_actors(Player *p,float dt) {
     }
     (void)p;
 }
+static bool hud_loading;
 static void hud(bool reloading) {
+    hud_loading=reloading;
     char message[sizeof journal_state.caption]="";
     if(journal_state.seconds>0 && (journal_state.always || ui_settings.tips))
         localization_read(journal_state.caption,message,sizeof message);
@@ -2153,7 +2155,7 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
                 hud_dirty=true;camera=(Camera){0};inventory.slow=false;bank_time_scale(1);
                 pending_jump=0;director.can_use=false;
             }
-            if(hud_dirty) hud(anim.action==RELOAD);
+            if(hud_dirty || hud_loading!=(anim.action==RELOAD)) hud(anim.action==RELOAD);
             if(down&KEY_A){retry_deaths=game_run.deaths+1;director.reload=true;continue;}
             float death_length=styles[0].ready && styles[0].gait[FALL]?pose_bank_duration(styles[0].gait[FALL]):actor_duration(FALL);
 
@@ -2639,7 +2641,7 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
             char name[64];footstep_name(name,contact!=0,material);
             bank_sound(0,"characters",name);
         }
-        if(hud_dirty) hud(anim.action==RELOAD);
+        if(hud_dirty || hud_loading!=(anim.action==RELOAD)) hud(anim.action==RELOAD);
         u64 draw_start=svcGetSystemTick();
         rendered_zoom=view_zoom;
         room_render_campaign(&p,&anim,&camera,&fx,render,count,gun<0,rendered_zoom);

@@ -25,7 +25,7 @@ static struct {float mean,spread;} *lifetimes;
 static uint16_t (*variants)[4];
 typedef struct {Point low,high,origin,marker;unsigned room;float ttl;} ClipBox;
 typedef struct {Point origin,forward,up;unsigned owner,room,id,seed;float age,deadline;bool active,attached;} Burst;
-enum { BURSTS=32, SPRITE_CLIPPED=0x8000 };
+enum { BURSTS=32, SPRITE_LIQUID=0x4000, SPRITE_CLIPPED=0x8000 };
 static Burst bursts[BURSTS];
 static ClipBox boxes[PARTICLE_SOURCES+BURSTS];
 static C3D_Tex pages[PAGES];
@@ -299,11 +299,25 @@ static void update_box(ClipBox *box,unsigned room,Point marker,unsigned id){
         p->x+=d.x*reach;p->y+=d.y*reach;p->z+=d.z*reach;
     }
 }
+// Water-cooler sources sit just below the neck of a closed tank. Resolve the
+// two upward crossings (bottom, then lid) from collision geometry, so every
+// placement uses its own height. Other effects retain their authored physics.
+static bool liquid_ceiling(ClipBox *box,unsigned room,Point marker){
+    if(box->ttl>0 && box->room==room && !memcmp(&box->marker,&marker,sizeof marker))return box->high.y>marker.y;
+    *box=(ClipBox){.marker=marker,.high=marker,.room=room,.ttl=1};
+    Hit bottom,lid;int prop;
+    if(!campaign_ray_wall(room,marker,(Point){0,1,0},.3f,&bottom,&prop))return false;
+    Point inside=bottom.point;inside.y+=.002f;
+    if(!campaign_ray_wall(room,inside,(Point){0,1,0},1,&lid,&prop) || lid.point.y-inside.y<.1f)return false;
+    box->high.y=lid.point.y-.005f;
+    return true;
+}
 static void emit_layers(unsigned owner,unsigned id,unsigned room,Point marker,Point forward,Point up,
                         float begin,float end,ClipBox *box,const Burst *burst){
     const ParticleGroup *g=groups+id;
     unsigned used=0;
     bool prepared=false,bounded=!burst && !strcmp(defs[id].name,"fire_fireplace");
+    bool liquid=!strcmp(defs[id].name,"water_cooler_bubbles"),contained=false;
     bool anchored=!burst && box>=boxes && box<boxes+PARTICLE_SOURCES && attachments[box-boxes].bone;
     Point right={0},origin=marker;
     box->ttl-=end-begin;
@@ -325,6 +339,7 @@ static void emit_layers(unsigned owner,unsigned id,unsigned room,Point marker,Po
                 right=cross((Point){1,0,0},forward);
             right=unit(right);up=cross(forward,right);
             if(bounded){update_box(box,room,marker,id);origin=box->origin;}
+            if(liquid)contained=liquid_ceiling(box,room,marker);
             prepared=true;
         }
         const EmitterKey *first=l->keys+a,*next=l->keys+b;
@@ -378,7 +393,7 @@ static void emit_layers(unsigned owner,unsigned id,unsigned room,Point marker,Po
                                      particle_lerp(l->spin_scale[a][1],l->spin_scale[b][1],mix),r);
             unsigned flip=(unsigned)(random_unit()*8)&l->flags;
             sprites[free_index]=(Sprite){.variant=l->first_variant+(unsigned)(random_unit()*l->variants),
-                .angle=particle_lerp(l->angles[0],l->angles[1],random_unit()),.spin=flip&1?-spin:spin,.flip=flip|(bounded?SPRITE_CLIPPED:0),.effect=id,.layer=index,.room=room,.owner=owner,
+                .angle=particle_lerp(l->angles[0],l->angles[1],random_unit()),.spin=flip&1?-spin:spin,.flip=flip|(bounded?SPRITE_CLIPPED:0)|(contained?SPRITE_LIQUID:0),.effect=id,.layer=index,.room=room,.owner=owner,
                 .pos={origin.x+q.x,origin.y+q.y,origin.z+q.z},.velocity=oriented(v,right,up,forward),
                 .life=lifetime,.size=particle_lerp(size[0],size[1],random_unit()),.low=box->low,.high=box->high};
         }
@@ -556,6 +571,7 @@ void particles_tick(float dt) {
             }
         }
         p->pos.x+=p->velocity.x*dt;p->pos.y+=p->velocity.y*dt;p->pos.z+=p->velocity.z*dt;
+        if((p->flip&SPRITE_LIQUID) && p->pos.y>p->high.y)p->age=p->life;
         if(p->flip&SPRITE_CLIPPED){
             // Rising smoke and flame slide along a side wall until they reach the ceiling.
             p->pos.x=fminf(p->high.x,fmaxf(p->low.x,p->pos.x));
@@ -622,6 +638,11 @@ static unsigned sprite_geometry(Vertex *out,const Sprite *p,Point center,float y
         polygon[i]=(Vertex){pos,u,v};
     }
     unsigned length=4;
+    if(p->flip&SPRITE_LIQUID){
+        length=clip_plane(polygon,length,scratch,1,p->high.y+center.y-p->pos.y,-1);
+        if(length<3)return 0;
+        memcpy(polygon,scratch,length*sizeof *polygon);
+    }
     if(clipped){
         for(unsigned axis=0;axis<3;axis++){
             length=clip_plane(polygon,length,scratch,axis,component(p->low,axis),1);

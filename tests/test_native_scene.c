@@ -1,6 +1,7 @@
 #include "../source/native/scene.h"
 #include "../source/native/portal.h"
 #include "../source/native/touch.h"
+#include "../source/native/trigger_contact.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -425,6 +426,12 @@ static void test_wall_seam(void){
 }
 
 int main(void) {
+    // A six-metre fall trigger below the Part II bridge must not reach its deck.
+    assert(!trigger_contact((Point){-27.375f,-2.1f,2.48255f},(Point){-27.375f,-8.74985f,2.48255f},6));
+    assert(trigger_contact((Point){-27.375f,-7.f,2.48255f},(Point){-27.375f,-8.74985f,2.48255f},6));
+    // Side/corner separation, small controls and an NPC entering a sphere.
+    assert(!trigger_contact((Point){1,2,1},(Point){0,0,0},1));
+    assert(trigger_contact((Point){.4f,1,0},(Point){0,1,0},.2f));
     test_air_control_and_void();
     test_emitter_collision();
     test_wall_seam();

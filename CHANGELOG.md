@@ -3,8 +3,14 @@
 ## Unreleased
 
 - Corrected spotlight volume materials across the campaign, including the subway bank room and the Ragnarock dance floor. Light cones use additive blending without writing depth or multiplying by baked surface lighting. Their coloured sides and black end caps stay in the same light pass, including original objects with a global bullet-collision flag but collision-free materials.
-- Preserve eight-bit alpha for textures whose source never becomes opaque. Dim halos retain their gradients instead of collapsing into a few RGBA4 steps, and purely translucent surfaces no longer receive an opaque-core depth flag that could hide smoke behind them. Materials containing opaque regions retain their previous depth behavior.
+- Preserve eight-bit alpha for textures whose source never becomes opaque. Dim halos retain their gradients instead of collapsing into a few RGBA4 steps, and nonphysical translucent haze no longer writes depth that could hide later smoke. Physical surfaces, including water-cooler tanks, retain their authored depth behavior even when no source texel is fully opaque.
 - Invalidate old converted map caches when the material encoding changes, and run synthetic light-volume regressions during packaging. The console-confirmed Alpha Order and campaign sky fog are unchanged.
+
+- Correct spherical trigger contact for players and NPCs across the campaign. The previous cylindrical approximation extended fall/reset triggers onto the Part II, Chapter 2 drawbridge after the trailer crash. The original fall/reset events remain active below the bridge; nearby use-button reach and mesh contact keep their existing behavior.
+- Keep water-cooler bubbles below the tank lid, resolving the ceiling from each placement's collision geometry and clipping sprite edges at that height. This is scoped to the shared cooler effect; other particle physics are unchanged.
+- Refresh the reload HUD label when the action ends or is interrupted, independently of ammunition changes. Reload-on-draw behavior remains as authored in the original weapon scripts.
+
+Validation: the bridge regression reproduces on the previous director and passes with spherical contact, including the original fall-to-save event. All 69 event-table audits and 67 campaign transition checks passed, together with the host tests and EN/RU builds. Geometry checks found the cooler ceiling in all 11 placements. An Old-profile Azahar replay covered the subway cooler, completed pistol/pump reloads and a weapon-switch interruption; the label cleared after each completed action. These checks do not replace physical-console testing.
 
 Validation: source/material checks passed on all 69 maps (791 rooms). A separate comparison preserved every render triangle and UV, room exit, collision record and sky payload against 0.2.7. Old-profile Azahar comparisons covered three angles on the dance floor and three angles through the bank spotlight with the original tunnel-dust effect active. The black cones and the beam boundary cutting off the dust are absent in those replays. Physical-console verification is pending.
 

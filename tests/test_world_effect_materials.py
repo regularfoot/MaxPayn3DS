@@ -52,6 +52,13 @@ class EffectMaterials(unittest.TestCase):
         self.assertTrue(all(a<255 for a in raw[start+8:start+8+32*64*4:4]))
         ordinary,_,_=pack(mesh([material('mist',(120,180,240,59))]),[])
         self.assertEqual((ordinary[0][1]>>14,ordinary[0][0]>>14),(1,0))
+    def test_translucent_physical_water_tank_keeps_authored_depth(self):
+        tank=material('WATERCOOLER_CONTAINER01_64X64.JPG',(120,180,240,238))
+        tank.category_name='metal'
+        batches,raw,offsets=pack(mesh([tank]),[])
+        base,light,_,_=batches[0]
+        self.assertEqual((base>>14,light>>14),(1,1))
+        self.assertEqual(raw[offsets[2+(base&0x1fff)]+4],RGBA8)
     def test_surface_with_opaque_core_keeps_its_depth_pass(self):
         image=Image.new('RGBA',(32,64),(120,180,240,59));image.paste((120,180,240,255),(0,0,16,64))
         batches,raw,offsets=pack(mesh([material('glass',image)]),[])

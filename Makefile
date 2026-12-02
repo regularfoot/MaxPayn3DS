@@ -12,7 +12,7 @@ native:
 	@mkdir -p dist/native/3ds/maxpayne
 	cp build/native/maxpayne-native.3dsx dist/native/3ds/maxpayne/maxpayne.3dsx
 
-build/host/test-native-scene: tests/test_native_scene.c source/native/portal.c source/native/portal.h source/native/scene.c source/native/scene.h source/native/room.h source/native/touch.c source/native/touch.h
+build/host/test-native-scene: tests/test_native_scene.c source/native/portal.c source/native/portal.h source/native/scene.c source/native/scene.h source/native/room.h source/native/touch.c source/native/touch.h source/native/trigger_contact.h
 	@mkdir -p build/host
 	$(CC_HOST) $(HOST_FLAGS) tests/test_native_scene.c source/native/scene.c source/native/touch.c source/native/portal.c -lm -o $@
 

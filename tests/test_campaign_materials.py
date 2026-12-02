@@ -133,7 +133,7 @@ def verify(job):
                 if not rule.draw or not tris:continue
                 digest,alpha,opaque=diffuse(mat);material=mat.material_name.lower()
                 mode=2 if light_volume or volumetric_material(material) else int((alpha or not rule.depth_write) and rule.blend)
-                flag=(1 if mode==1 and rule.depth_write and opaque else 2 if alpha and mode==0 and rule.alpha_reference==127 else 0)
+                flag=(1 if mode==1 and rule.depth_write and (opaque or rule.channels) else 2 if alpha and mode==0 and rule.alpha_reference==127 else 0)
                 decal=mat.category_name.lower()=='graffiti'
                 expected[owner,digest,mode,flag,decal]+=tris*3
                 if 'siren02' in material:expected[owner,digest,3,flag,decal]+=tris*3

@@ -5,6 +5,7 @@
 #include "camera_path.h"
 #include "campaign_world.h"
 #include "campaign_bounds.h"
+#include "trigger_contact.h"
 #include <ctype.h>
 #include <math.h>
 #include <stdlib.h>
@@ -885,7 +886,9 @@ bool director_player(Player *p,unsigned room,bool use) {
         float horizontal=hypotf(x,z);
         if(same && (d->flags&4))director_activate_character(i);
         if(d->trigger==DIRECTOR_NONE) continue;
-        bool inside=horizontal<=d->radius+(d->trigger==0?1.1f:.38f) && fabsf(y)<d->radius+1.0f;
+        Point body=contact;if(p->crouched)body.y-=.425f;
+        bool inside=d->trigger==0?horizontal<=d->radius+1.1f && fabsf(y)<d->radius+1.0f:
+            trigger_contact(body,pos,d->radius);
         bool facing=x*sinf(p->yaw)+z*cosf(p->yaw)>horizontal*.68f;
         if(d->trigger==4) inside=inside && facing;
         bool fired=(d->trigger==1 || d->trigger==3 || d->trigger==4) && inside && !e->inside;
@@ -909,7 +912,6 @@ void director_character_contacts(void) {
         unsigned id=prog.contact_triggers[t];
         EntityState *trigger=director.state+id;
         unsigned prop=director.def[id].prop;
-        float radius=director.def[id].radius+.38f;
         Point q;director_pose(id,&q,NULL,NULL);
         for(unsigned c=0;c<prog.character_count;c++) {
             unsigned bit=t*prog.character_count+c,actor=prog.characters[c];
@@ -920,9 +922,8 @@ void director_character_contacts(void) {
             bool inside=trigger->enabled && npc->enabled && !npc->dead &&
                 (same || ((prop!=DIRECTOR_NONE || director.def[id].trigger==3) && contact_frame &&
                           contact_frame(npc->room,trigger->room,p,&p)));
-            float dx=p.x-q.x,dz=p.z-q.z;
             if(inside && prop!=DIRECTOR_NONE) inside=campaign_bounds_character(prop,p,1.65f);
-            else if(inside) inside=dx*dx+dz*dz<=radius*radius && fabsf(p.y-q.y)<radius+.65f;
+            else if(inside) inside=trigger_contact(p,q,director.def[id].radius);
             if(inside && !(*byte&mask)) {
                 *byte|=mask;prog.activator=actor;
                 director_event(id,EV_ENTITY,prop==DIRECTOR_NONE?"t_activate":"do_charactercollides");

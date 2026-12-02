@@ -114,6 +114,35 @@ static bool verify_window_activation(const char *stage){
         director.camera==director_find("::blood02::camera1");
 }
 
+static bool verify_bridge_water_triggers(const char *stage){
+    if(strcmp(stage,"p2_l2a-3"))return true;
+    director_start();director.controls=true;
+    unsigned water=director_find("::16_bridge::player collide trigger 02"),wait=director_find("::16_bridge::wait");
+    if(water>=director.count || wait>=director.count){fprintf(stderr,"Bridge missing %u %u of %u\n",water,wait,director.count);return false;}
+    for(unsigned i=1;i<director.count;i++)director.state[i].enabled=i==water;
+    room=director.state[water].room;
+    Point trigger=director.state[water].position;
+    Player player={.position={trigger.x,-3,trigger.z}};
+    director_player(&player,room,false);
+    // The old cylindrical test reaches above the sphere onto the bridge deck.
+    if(director.state[water].inside || director.state[wait].clip!=DIRECTOR_NONE || director.reload){fprintf(stderr,"Bridge deck inside=%u wait=%u reload=%u\n",director.state[water].inside,director.state[wait].clip,director.reload);return false;}
+    unsigned below=director_find("::16_bridge::player collide trigger 01");
+    if(below>=director.count)return false;
+    director.state[water].enabled=false;director.state[below].enabled=true;
+    player.position=(Point){2.4375f,-3.5f,2.5f};
+    director_player(&player,room,false);
+    if(director.state[below].inside || director.state[wait].clip!=DIRECTOR_NONE || director.reload)return false;
+    director.state[below].enabled=false;director.state[water].enabled=true;
+    // The original fall/reset event must still work below the bridge.
+    player.position=trigger;
+    director_player(&player,room,false);
+    if(!director.state[water].inside || director.state[wait].clip==DIRECTOR_NONE){fprintf(stderr,"Bridge fall inside=%u wait=%u\n",director.state[water].inside,director.state[wait].clip);return false;}
+    for(unsigned i=0;i<60 && !director.reload;i++)director_tick(1.f/30);
+    if(!director.reload){fprintf(stderr,"Bridge timer did not reload\n");return false;}
+    fprintf(stderr,"Bridge deck avoids water reset; falling still loads the last save.\n");
+    return true;
+}
+
 int main(int argc,char **argv){
     bool alternate=argc==3 && !strcmp(argv[2],"--npc");
     if((argc!=2 && !alternate) || !director_open(argv[1],NULL,stderr) || !campaign_bounds_open(argv[1]))return 1;
@@ -125,9 +154,10 @@ int main(int argc,char **argv){
     }
     if(!verify_particle_bindings())return 7;
     if(!verify_window_activation(argv[1]))return 8;
+    if(!verify_bridge_water_triggers(argv[1]))return 9;
     // The scene probe intentionally runs a complete authored camera event.
     // Reset the director before the independent event-table traversal.
-    if(!strcmp(argv[1],"p1_l3b-4")){
+    if(!strcmp(argv[1],"p1_l3b-4") || !strcmp(argv[1],"p2_l2a-3")){
         director_close();if(!director_open(argv[1],NULL,stderr))return 1;
     }
     EntityState *initial=malloc(director.count*sizeof *initial);

@@ -20,7 +20,7 @@ from pack_neighbours import worldsphere
 from triangulate import triangulate
 from xbox_disc import archive_root
 
-MATERIAL_ENCODING_VERSION = 'light-volumes-and-smooth-alpha-v3'
+MATERIAL_ENCODING_VERSION = 'light-volumes-and-physical-alpha-v4'
 
 
 def vec(p):
@@ -146,9 +146,10 @@ def pack_level(level, config, sky, dest, rules, texture_limit=128):
                     elif textures[base][4] in (RGBA4,RGBA8) or not rule.depth_write:
                         if rule.blend:
                             lm|=0x4000
-                            # A halo with no opaque texels must not block later
-                            # smoke/particles by writing its translucent shell.
-                            if rule.depth_write and source_opaque[base]:base|=0x4000
+                            # Physical surfaces keep their authored depth writes, including
+                            # translucent water tanks. Only nonphysical haze with
+                            # no opaque texels may stop writing its shell.
+                            if rule.depth_write and (source_opaque[base] or rule.channels):base|=0x4000
                         elif rule.alpha_reference==127:base|=0x8000
                         else:raise ValueError((category,rule.alpha_reference))
                     if category=='graffiti':base|=0x2000
