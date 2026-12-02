@@ -11,14 +11,16 @@ import numpy as np
 from PIL import Image
 
 from campaign_faces import cull_opposing_faces
-from campaign_materials import material_rules
+from campaign_materials import material_rules, volumetric_material, volumetric_mesh
 from campaign_source import levels, level_archive
 from max_payne_sdk.max_ldb import MaxLDBReader
-from native_texture import texture
+from native_texture import texture, RGBA4, RGBA8
 from pack_native import member
 from pack_neighbours import worldsphere
 from triangulate import triangulate
 from xbox_disc import archive_root
+
+MATERIAL_ENCODING_VERSION = 'light-volumes-and-smooth-alpha-v3'
 
 
 def vec(p):
@@ -38,15 +40,20 @@ def pack_level(level, config, sky, dest, rules, texture_limit=128):
     spawn=start.object_to_room_transform
     textures=[]
     index={}
+    source_opaque={}
     high_bytes=0
     def store(key,load,lightmap=False):
         nonlocal high_bytes
         if key not in index:
             index[key]=len(textures)
             image=load();limit=128 if lightmap else min(256,texture_limit)
-            low=texture(image,lightmap=lightmap,max_size=limit)
+            # Low-opacity halos otherwise collapse into three visible RGBA4
+            # alpha bands. Keep their gradients at eight bits at every mip.
+            smooth_alpha=image.convert('RGBA').getchannel('A').getextrema()[1]<255
+            source_opaque[index[key]]=not smooth_alpha
+            low=texture(image,lightmap=lightmap,max_size=limit,full_color=smooth_alpha)
             if not lightmap and texture_limit==512 and max(image.size)>256:
-                high=texture(image,max_size=512);extra=len(high)-len(low)
+                high=texture(image,max_size=512,full_color=smooth_alpha);extra=len(high)-len(low)
                 # All room textures stay resident to avoid transition I/O.
                 # Bound the added New-3DS base levels per complete stage.
                 if 0<extra<=1024*1024-high_bytes:
@@ -110,6 +117,7 @@ def pack_level(level, config, sky, dest, rules, texture_limit=128):
         def mesh(m,owner):
             pos=np.array([vec(v) for v in m.vertices.vertices],dtype=float).reshape(-1,3)
             prop=owner>=0
+            light_volume=prop and volumetric_mesh(m,rules)
             if prop:
                 t=np.array(m.properties.object_to_room_transform)
                 if m.shared_name.lower().endswith('::powerlamp::halo.do') and not(m.config.dynamic_collisions or m.config.bullet_collisions):
@@ -132,13 +140,15 @@ def pack_level(level, config, sky, dest, rules, texture_limit=128):
                     light=face.lightmap
                     lm=store(('lm',light.id),lambda:Image.open(BytesIO(light.data)),True) if light else white
                     base=material(mat);uv=[(c.uv.u,c.uv.v) for c in poly]
-                    if 'light_volumetric' in mat.material_name.casefold():
+                    if light_volume or volumetric_material(mat.material_name):
                         # This RGB atlas encodes emitted light. Black texels add nothing.
                         lm=neutral|0x8000
-                    elif textures[base][4]==4 or not rule.depth_write:
+                    elif textures[base][4] in (RGBA4,RGBA8) or not rule.depth_write:
                         if rule.blend:
                             lm|=0x4000
-                            if rule.depth_write:base|=0x4000
+                            # A halo with no opaque texels must not block later
+                            # smoke/particles by writing its translucent shell.
+                            if rule.depth_write and source_opaque[base]:base|=0x4000
                         elif rule.alpha_reference==127:base|=0x8000
                         else:raise ValueError((category,rule.alpha_reference))
                     if category=='graffiti':base|=0x2000
@@ -283,9 +293,11 @@ def pack(disc,out,only,force=False,texture_limit=128):
     for stage in levels(arcs):
         if only and stage['id'] not in only:continue
         dest=out/(stage['id']+'.mpc')
+        stamp=dest.with_suffix('.render-version')
         name=stage.get('worldsphere')
         if (not force and stage['id']!='startup_level' and dest.is_file() and dest.with_suffix('.lights').is_file() and
-            dest.with_suffix('.dlg').is_file() and cached_sky_matches(dest,sky_headers(name))):
+            dest.with_suffix('.dlg').is_file() and stamp.is_file() and
+            stamp.read_text()==MATERIAL_ENCODING_VERSION and cached_sky_matches(dest,sky_headers(name))):
             continue
         arc=level_archive(arcs,stage)
         with TemporaryDirectory() as scratch:
@@ -296,6 +308,7 @@ def pack(disc,out,only,force=False,texture_limit=128):
             pack_level(data,stage,sky(name),partial,material_rules(arcs),texture_limit)
             partial.replace(dest)
             pack_lights(data,dest.with_suffix('.lights'))
+            stamp.write_text(MATERIAL_ENCODING_VERSION)
             del data
 
 

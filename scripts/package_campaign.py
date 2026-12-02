@@ -53,7 +53,7 @@ def package(assets,campaign,elf,smdh,output,tool):
         raise ValueError('Invalid projectile bone bindings')
     if (campaign/'texts.bin').read_bytes()!=encode_texts(campaign/'objectives'):
         raise ValueError('HUD text bank differs from source captions')
-    for test in ('test_native_texture.py','test_triangulate.py'):
+    for test in ('test_native_texture.py','test_triangulate.py','test_world_effect_materials.py'):
         subprocess.run([sys.executable,root_path()/'tests'/test],check=True)
     verify_lights(disc, campaign)
     validate(campaign)
@@ -142,7 +142,7 @@ def package(assets,campaign,elf,smdh,output,tool):
             if src.is_file():attach(src,romfs/src.relative_to(assets))
         for src in campaign.rglob('*'):
             rel=src.relative_to(campaign)
-            if not src.is_file() or src.suffix=='.partial' or rel.parts[0] in EXCLUDED_CAMPAIGN_DIRS:continue
+            if not src.is_file() or src.suffix in ('.partial','.render-version') or rel.parts[0] in EXCLUDED_CAMPAIGN_DIRS:continue
             attach(src,romfs/'campaign'/rel)
         staged=output.with_suffix('.partial')
         subprocess.run([tool,elf,staged,'--smdh='+str(smdh),'--romfs='+str(romfs)],check=True)

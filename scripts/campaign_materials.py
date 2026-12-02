@@ -6,6 +6,24 @@ import re
 from pack_native import member
 
 
+def volumetric_material(name):
+    # Original spotlight atlases: HALO03 is the subway/hotel beam; both VOLU
+    # spellings occur on the nightclub cone, including its red side surfaces.
+    name = name.replace('\\', '/').rsplit('/', 1)[-1].casefold()
+    return name == 'halo03.jpg' or name.startswith(('light_volumetric', 'light_volun_'))
+
+
+def volumetric_mesh(mesh, rules):
+    # A single authored cone includes coloured sides and a BLACK end cap.
+    # Treat those as one light volume. Do not apply this to solid lamp housings
+    # or mixed room geometry merely because they share a texture name.
+    faces = mesh.polygons.polygons
+    # Exported cone objects can have the global bullet-collision switch set;
+    # their material channels still explicitly disable all actual collisions.
+    return (any(volumetric_material(p.material.material_name) for p in faces)
+            and all(rules[p.material.category_name.casefold()].channels == 0 for p in faces))
+
+
 @dataclass(frozen=True)
 class MaterialRule:
     channels: int

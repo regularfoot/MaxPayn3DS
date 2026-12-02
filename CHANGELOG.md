@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Corrected spotlight volume materials across the campaign, including the subway bank room and the Ragnarock dance floor. Light cones use additive blending without writing depth or multiplying by baked surface lighting. Their coloured sides and black end caps stay in the same light pass, including original objects with a global bullet-collision flag but collision-free materials.
+- Preserve eight-bit alpha for textures whose source never becomes opaque. Dim halos retain their gradients instead of collapsing into a few RGBA4 steps, and purely translucent surfaces no longer receive an opaque-core depth flag that could hide smoke behind them. Materials containing opaque regions retain their previous depth behavior.
+- Invalidate old converted map caches when the material encoding changes, and run synthetic light-volume regressions during packaging. The console-confirmed Alpha Order and campaign sky fog are unchanged.
+
+Validation: source/material checks passed on all 69 maps (791 rooms). A separate comparison preserved every render triangle and UV, room exit, collision record and sky payload against 0.2.7. Old-profile Azahar comparisons covered three angles on the dance floor and three angles through the bank spotlight with the original tunnel-dust effect active. The black cones and the beam boundary cutting off the dust are absent in those replays. Physical-console verification is pending.
+
 ## 0.2.7 — 2026-11-30
 
 - Fixed the black screen after the “Murderer!” cry in the Part II prologue. A 0.0001-second authored relay animation never reached its endpoint because the director divided its time by a minimum of 0.001 seconds. Short clips now reach their real final transform and dispatch completion events, including reverse playback and pause/resume.

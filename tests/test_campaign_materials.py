@@ -14,10 +14,10 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
-from campaign_materials import material_rules
+from campaign_materials import material_rules, volumetric_material, volumetric_mesh
 from campaign_source import levels, level_archive
 from max_payne_sdk.max_ldb import MaxLDBReader
-from native_texture import TEXEL_BYTES, texture
+from native_texture import TEXEL_BYTES, texture, RGBA4, RGBA8
 from pack_campaign import sky_texture
 from pack_native import member
 from pack_neighbours import worldsphere
@@ -94,8 +94,8 @@ def verify(job):
             if rgb is None:rgb=Image.new('RGBA',mask.size,'white')
             rgb.putalpha(mask.resize(rgb.size))
         if rgb is None:rgb=Image.new('RGBA',(8,8),'white')
-        encoded=texture(rgb)
-        return sha256(encoded).digest(),encoded[4]==4
+        encoded=texture(rgb,full_color=rgb.getchannel('A').getextrema()[1]<255)
+        return sha256(encoded).digest(),encoded[4] in (RGBA4,RGBA8),rgb.getchannel('A').getextrema()[1]==255
     meshes={m.static_mesh_id:m for m in level.static_meshes.static_meshes}
     props=level.dynamic_meshes.dynamic_meshes
     bsp={}
@@ -114,6 +114,7 @@ def verify(job):
         special=set()
         for owner,mesh in [(-1,static)]+[(i,m) for i,m in enumerate(props) if m.properties.room_id==r.id]:
             solid=owner>=0 and (mesh.config.dynamic_collisions or mesh.config.bullet_collisions)
+            light_volume=owner>=0 and volumetric_mesh(mesh,rules)
             if owner>=0 and mesh.shared_name.lower().endswith('::powerlamp::halo.do') and not solid:
                 special.add(owner);continue
             solid_channels=bytearray()
@@ -130,9 +131,9 @@ def verify(job):
                     valid=np.linalg.norm(np.cross(triangles[:,1]-triangles[:,0],triangles[:,2]-triangles[:,0]),axis=1)>1e-7
                     solid_channels.extend([rule.channels]*int(valid.sum()))
                 if not rule.draw or not tris:continue
-                digest,alpha=diffuse(mat);material=mat.material_name.lower()
-                mode=2 if 'light_volumetric' in material else int((alpha or not rule.depth_write) and rule.blend)
-                flag=(1 if mode==1 and rule.depth_write else 2 if alpha and mode==0 and rule.alpha_reference==127 else 0)
+                digest,alpha,opaque=diffuse(mat);material=mat.material_name.lower()
+                mode=2 if light_volume or volumetric_material(material) else int((alpha or not rule.depth_write) and rule.blend)
+                flag=(1 if mode==1 and rule.depth_write and opaque else 2 if alpha and mode==0 and rule.alpha_reference==127 else 0)
                 decal=mat.category_name.lower()=='graffiti'
                 expected[owner,digest,mode,flag,decal]+=tris*3
                 if 'siren02' in material:expected[owner,digest,3,flag,decal]+=tris*3
