@@ -15,7 +15,7 @@ from xbox_disc import archive_root
 def pack(disc,source,out):
     out=out/'cast';out.mkdir(exist_ok=True,parents=True)
     stamp=out/'topology.version'
-    version=TOPOLOGY_VERSION+'Original clothing textures v1\n'
+    version=TOPOLOGY_VERSION+'Original clothing textures v1, separate campaign weapons v1\n'
     current=stamp.is_file() and stamp.read_text()==version
     skins=set()
     for path in source.glob('*.json.gz'):

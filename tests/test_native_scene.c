@@ -54,13 +54,19 @@ static void test_pause_camera(void){
         Camera entry={0};scene_camera(&entry,&player,0);Camera saved=entry;
         PauseCamera orbit;scene_pause_begin(&orbit,&entry,&player);
         Point start=entry.eye;
+        scene_pause_step(&orbit,0,scene_trace);
+        assert(!memcmp(&orbit.view,&saved,sizeof saved));
         for(unsigned frame=0;frame<1800;frame++){
+            Camera before=orbit.view;
             scene_pause_step(&orbit,1.f/60,scene_trace);
             const Camera *c=&orbit.view;
             Point delta={orbit.pivot.x-c->eye.x,orbit.pivot.y-c->eye.y,orbit.pivot.z-c->eye.z};
             float length=hypotf(delta.x,hypotf(delta.y,delta.z));
             assert(length>1.85f && length<2.9f);
-            assert((delta.x*c->forward.x+delta.y*c->forward.y+delta.z*c->forward.z)/length>.999f);
+            assert(hypotf(c->eye.x-before.eye.x,hypotf(c->eye.y-before.eye.y,c->eye.z-before.eye.z))<.055f);
+            assert(c->forward.x*before.forward.x+c->forward.y*before.forward.y+c->forward.z*before.forward.z>.999f);
+            // Ease out of the shoulder view before centring the frozen pose.
+            if(frame>=48)assert((delta.x*c->forward.x+delta.y*c->forward.y+delta.z*c->forward.z)/length>.999f);
             assert(fabsf(c->forward.x*c->right.x+c->forward.y*c->right.y+c->forward.z*c->right.z)<.0001f);
         }
         assert(hypotf(orbit.view.eye.x-start.x,orbit.view.eye.z-start.z)>.5f);
@@ -81,6 +87,38 @@ static void test_pause_camera(void){
         assert(!player.position.x && !player.position.y && !player.position.z);
     }
     assert(reversed);scene_close();
+
+    // In a narrow corridor the old full-radius requirement froze the view.
+    const Triangle rear[]={{{-8,-4,-1.45f},{8,-4,-1.45f},{8,6,-1.45f},0},
+                           {{-8,-4,-1.45f},{8,6,-1.45f},{-8,6,-1.45f},0}};
+    assert(scene_open(rear,2));
+    scene_camera(&entry,&player,0);
+    scene_pause_begin(&orbit,&entry,&player);
+    for(unsigned frame=0;frame<90;frame++){
+        scene_pause_step(&orbit,1.f/30,scene_trace);
+        assert(orbit.view.eye.z> -1.45f);
+    }
+    assert(orbit.orbiting && fabsf(orbit.view.eye.x-entry.eye.x)>.25f);
+    scene_close();
+
+    // A zoomed first-person view has no horizontal arm. Pull out behind
+    // Max at any heading, preserving the original camera for instant resume.
+    assert(scene_open(NULL,0));
+    player.yaw=1.57079633f;scene_scope(&entry,&player);
+    Camera saved=entry;scene_pause_begin(&orbit,&entry,&player);
+    scene_pause_step(&orbit,1.f/60,scene_trace);
+    assert(orbit.view.eye.x< -1 && orbit.view.forward.x>.99f);
+    assert(!memcmp(&entry,&saved,sizeof saved));
+    scene_close();
+
+    // Zooming with Max backed against a wall still finds a clear pause view.
+    const Triangle close_wall[]={{{-.4f,-4,-8},{-.4f,6,-8},{-.4f,6,8},0},
+                                 {{-.4f,-4,-8},{-.4f,6,8},{-.4f,-4,8},0}};
+    assert(scene_open(close_wall,2));
+    scene_pause_begin(&orbit,&entry,&player);
+    scene_pause_step(&orbit,1.f/60,scene_trace);
+    assert(orbit.orbiting && orbit.view.distance>.65f && orbit.view.eye.x>-.4f);
+    scene_close();
 }
 static void test_training_ledge(float height,int crossing){
  Triangle t[]={
@@ -343,6 +381,40 @@ static void test_shoulder_door(void){
     assert(c.eye.x>.61f && c.eye.z<-2.24f);
     scene_close();
 }
+static unsigned follow_probes;
+static bool open_camera(Point start,Point dir,float length,Hit *hit){
+    (void)start;(void)dir;(void)length;(void)hit;
+    follow_probes++;return false;
+}
+static void test_follow_camera(void){
+    // A fast turn must stay behind the player and use one five-ray sweep.
+    Player p={0};Camera c={0};
+    scene_camera_sweep(&c,&p,0,open_camera);
+    p.yaw=3.14159265f;follow_probes=0;
+    scene_camera_sweep(&c,&p,1.f/30,open_camera);
+    assert(c.eye.z>2.24f && c.eye.x<-.61f && follow_probes==5);
+    // Compare the same 100 ms of stair movement and shoulder recovery.
+    float height=0,side=0;
+    for(int fps=20;fps<=60;fps+=10){
+        p=(Player){0};c=(Camera){0};
+        scene_camera_sweep(&c,&p,0,door_jamb);
+        p.position.y=.24f;
+        for(int i=0;i<fps/10;i++)scene_camera_sweep(&c,&p,1.f/fps,open_camera);
+        assert(c.eye.y>1.57f && c.eye.y<1.81f && c.eye.x>0 && c.eye.x<.62f);
+        if(fps>20)assert(fabsf(height-c.eye.y)<.001f && fabsf(side-c.eye.x)<.001f);
+        height=c.eye.y;side=c.eye.x;
+        // The original aim point stays centred during the transition.
+        float t=(5.75f-c.eye.z)/c.forward.z;
+        assert(fabsf(c.eye.x+t*c.forward.x-.62f)<.001f);
+        assert(fabsf(c.eye.y+t*c.forward.y-1.81f)<.001f);
+    }
+    p.position.y=8;
+    scene_camera_sweep(&c,&p,1.f/60,open_camera);
+    assert(fabsf(c.eye.y-9.57f)<.001f);
+    scene_scope(&c,&p);p.crouched=true;
+    scene_camera_sweep(&c,&p,1.f/60,open_camera);
+    assert(fabsf(c.eye.y-9.06f)<.001f && c.eye.z<-2.24f);
+}
 static bool boxed_camera(Point start,Point dir,float length,Hit *hit){
     (void)start;(void)dir;
     if(length<.22f)return false;
@@ -355,17 +427,34 @@ static void test_death_camera(void){
     };
     assert(scene_open(wall,2));
     Point center={0,.6f,0};
+    DeathCamera orbit={0};
     Camera track={.eye={0,.6f,-2},.forward={0,0,1},.right={1,0,0},.up={0,1,0}};
-    assert(scene_death_camera(&track,center,scene_trace) && track.eye.z==-2 && track.forward.z==1);
+    assert(scene_death_camera(&orbit,&track,center,1.f/60,scene_trace));
+    assert(track.eye.z<=-2 && track.forward.z>.95f);
+    orbit=(DeathCamera){0};
     track.eye.z=3;track.forward.z=-1;
-    assert(scene_death_camera(&track,center,scene_trace));
+    assert(scene_death_camera(&orbit,&track,center,1.f/60,scene_trace));
     assert(track.distance>=1.55f && track.eye.z<.38f);
     assert(fabsf(track.eye.x+track.forward.x*track.distance)<.001f);
     assert(fabsf(track.eye.y+track.forward.y*track.distance-center.y)<.001f);
     assert(fabsf(track.eye.z+track.forward.z*track.distance)<.001f);
     track.eye=center;
-    assert(scene_death_camera(&track,center,scene_trace) && track.distance>=1.55f);
-    assert(!scene_death_camera(&track,center,boxed_camera));
+    assert(scene_death_camera(&orbit,&track,center,1.f/60,scene_trace) && track.distance>=1.85f);
+    assert(!scene_death_camera(&orbit,&track,center,1.f/60,boxed_camera));
+    // Both the low player track and the faster NPC tracks cross a wall.
+    // Do not jump between sides or leave the body behind on moving supports.
+    for(unsigned rate=20;rate<=80;rate*=2){
+        orbit=(DeathCamera){0};
+        for(unsigned i=0;i<6*rate;i++){
+            float t=(float)i/rate,angle=3.0f+t;
+            Point pivot={.35f*t,.6f,0},old=orbit.arm;
+            track=(Camera){.eye={pivot.x+1.5f*sinf(angle),-.2f,1.5f*cosf(angle)},.forward={0,-.42f,0}};
+            assert(scene_death_camera(&orbit,&track,pivot,1.f/rate,scene_trace));
+            assert(track.eye.z<.38f && track.eye.y>pivot.y && track.distance>=1.85f);
+            assert(fabsf(track.eye.x+track.forward.x*track.distance-pivot.x)<.001f);
+            if(i)assert(hypotf(old.x-orbit.arm.x,old.z-orbit.arm.z)<11.f/rate);
+        }
+    }
     scene_close();
 }
 static bool other_room_floor(unsigned room,Point origin,Point direction,float length,Hit *hit){
@@ -398,6 +487,29 @@ static void test_jump_height(void){
     }
     scene_close();
 }
+static void test_death_floor_loss(void){
+    Triangle floor[]={{{-4,0,-4},{4,0,-4},{0,0,4},1},
+                      {{-4,-.4f,-4},{4,-.4f,-4},{0,-.4f,4},1}};
+    uint8_t mask[]={SCENE_BODY,SCENE_BODY};
+    assert(scene_open_masks(floor,2,mask));
+    Player body={0};Jump jump={0};HorizontalVelocity air={0};
+    Point carry={1,0,0};
+    scene_move_corpse(&body,&jump,&air,carry,.05f,20,0,NULL);
+    assert(!jump.airborne && body.position.y==0 && body.position.x==0);
+    mask[0]=0;
+    scene_move_corpse(&body,&jump,&air,carry,.05f,20,0,NULL);
+    assert(jump.airborne && body.position.y<0 && body.position.y>-.4f && body.position.x>0);
+    for(unsigned i=0;i<40;i++)scene_move_corpse(&body,&jump,&air,(Point){0},.05f,20,0,NULL);
+    assert(!jump.airborne && fabsf(body.position.y+.4f)<.0001f && body.position.x>.1f && body.position.x<.4f);
+    // Dying in a jump keeps the existing velocity and lands in the other room.
+    mask[0]=SCENE_BODY;
+    body=(Player){.position={0,1,0}};jump=(Jump){.airborne=true,.velocity=2};air=(HorizontalVelocity){0,1};
+    scene_move_corpse(&body,&jump,&air,(Point){0},.05f,20,13,other_room_floor);
+    assert(jump.airborne && body.position.y>1 && body.position.z>0);
+    for(unsigned i=0;i<40;i++)scene_move_corpse(&body,&jump,&air,(Point){0},.05f,20,13,other_room_floor);
+    assert(!jump.airborne && fabsf(body.position.y)<.0001f && body.position.z>.3f);
+    scene_close();
+}
 static void test_idle_floor_loss(void){
     Triangle floor={.a={-2,0,-2},.b={2,0,-2},.c={0,0,2},.normal_y=1};
     uint8_t mask=SCENE_BODY;
@@ -425,7 +537,36 @@ static void test_wall_seam(void){
     scene_close();
 }
 
+static Triangle floor_at(float x, float y){
+    return (Triangle){{x-1,y,-1},{x+1,y,-1},{x,y,1},1};
+}
+static void test_local_candidates(void){
+    enum { N=16*130+3 }; // Includes a partial block and more nearby blocks than fit in the cache.
+    static Triangle faces[N];static uint8_t channels[N];
+    const Point above={0,2,0},down={0,-1,0};Hit h;
+    for(unsigned i=0;i<N;i++){faces[i]=floor_at(20,0);channels[i]=SCENE_BODY;}
+    faces[1]=faces[N-1]=floor_at(0,0);
+    assert(scene_open_masks(faces,N,channels));
+    assert(scene_floor_trace(above,3,&h) && h.face==N-1 && h.distance==2);
+    channels[N-1]=SCENE_SHOT;
+    assert(scene_ground((Point){0,0,0},&h) && h.face==1);
+    assert(scene_trace_mask(above,down,3,SCENE_SHOT,&h) && h.face==N-1);
+    // A neighbouring face in the same block can move in or out, even when
+    // the block bounds already cover both positions. Refit must clear the mask.
+    faces[2]=floor_at(0,1);scene_refit(2,1);
+    assert(scene_floor_trace(above,3,&h) && h.face==2 && h.distance==1);
+    faces[2]=floor_at(20,1);scene_refit(2,1);
+    assert(scene_floor_trace(above,3,&h) && h.face==1 && h.distance==2);
+    // Rebinding even the same addresses can mean a completely different room.
+    for(unsigned i=0;i<N;i++)faces[i]=floor_at(0,1);
+    assert(scene_open_masks(faces,N,channels));
+    assert(scene_floor_trace(above,3,&h) && h.face==N-2 && h.distance==1);
+    assert(scene_trace_mask(above,down,20,SCENE_SHOT,&h) && h.face==N-1);
+    scene_close();
+}
+
 int main(void) {
+    test_local_candidates();
     // A six-metre fall trigger below the Part II bridge must not reach its deck.
     assert(!trigger_contact((Point){-27.375f,-2.1f,2.48255f},(Point){-27.375f,-8.74985f,2.48255f},6));
     assert(trigger_contact((Point){-27.375f,-7.f,2.48255f},(Point){-27.375f,-8.74985f,2.48255f},6));
@@ -437,6 +578,7 @@ int main(void) {
     test_wall_seam();
     test_portal_departure();
     test_shoulder_door();
+    test_follow_camera();
     test_jump_height();
     test_training_ledge(1.5f,1);test_training_ledge(2.f,0);
     test_death_camera();
@@ -445,6 +587,7 @@ int main(void) {
     test_stair_portal();
     test_moving_collision();
     test_idle_floor_loss();
+    test_death_floor_loss();
     test_pause_camera();
     test_touch();
     test_weapon_picker();

@@ -27,7 +27,13 @@ typedef struct { unsigned frames; float duration; Matrix *keys; } Palette;
 typedef struct { char tag[4]; uint32_t points,corners,indices,textures,bones,clips,socket; } Mesh;
 _Static_assert(sizeof(SkinPoint)==28 && sizeof(Corner)==12 && sizeof(Mesh)==32,"actor file layout");
 
-typedef struct {u64 tick;Clip gait,action;Weapon weapon;uint16_t scripted;bool embedded_weapon;Matrix hand,left_hand;} PoseStamp;
+typedef struct {
+    u64 tick,skin_id;
+    Clip gait,action;Weapon weapon;uint16_t scripted;bool embedded_weapon;
+    Matrix hand,left_hand;
+    ActorLight light;
+} PoseStamp;
+static u64 next_skin_id;
 typedef struct {
     Mesh mesh;
     struct { uint32_t points,corners; } ends[WEAPON_COUNT+1];
@@ -65,8 +71,10 @@ static RetailMotion motion[CAST_SLOTS+1];
 // Raw source endpoints cannot describe that intermediate pose.
 typedef struct {
     Matrix displayed[MAX_BONES],from[MAX_BONES];
+    u64 skin_id;
     Matrix lower_displayed[MAX_BONES],upper_displayed[MAX_BONES],upper_from[MAX_BONES];
     unsigned generation[2];bool channel_ready[2];
+    unsigned single_clip[2];float single_time[2];
     unsigned source,entity;
     float remaining,step;
     bool valid;
@@ -505,13 +513,16 @@ static bool bank_keys(ScriptFrames *cache,unsigned clip,float seconds,bool loopi
     if(!found)return false;
     if(clip!=cache->clip){cache->clip=clip;cache->frame[0]=cache->frame[1]=UINT32_MAX;}
     unsigned left=cache->frame[1]==index[0]?1:0;
-    for(unsigned j=0;j<2;j++) {
+    // A held pose or an exact key needs only one sample. In particular,
+    // don't fetch the next SD page when its interpolation weight is zero.
+    unsigned samples=mix>0 && index[0]!=index[1]?2:1;
+    for(unsigned j=0;j<samples;j++) {
         unsigned k=left^j;
         if(cache->frame[k]==index[j])continue;
         if(!pose_bank_read_local(clip,index[j],bones,cache->keys[k]))return false;
         cache->frame[k]=index[j];
     }
-    *result=(Keys){cache->keys[left],cache->keys[left^1],mix,true,pose_bank_normalization(clip),pose_bank_scaling(clip)};return true;
+    *result=(Keys){cache->keys[left],cache->keys[samples==1?left:left^1],mix,true,pose_bank_normalization(clip),pose_bank_scaling(clip)};return true;
 }
 // Calibrate once per actual clip pair. Skin overrides therefore receive their
 // own table, and the frame loop only performs the sixteen-ray lookup.
@@ -555,6 +566,7 @@ static Pose base_pose(const Animation *a,float pitch) {
         if(blend->entity!=entity){blend->valid=false;blend->remaining=0;blend->entity=entity;}
         if(blend->valid && blend->source!=source){
             memcpy(blend->from,blend->displayed,sizeof blend->from);
+            blend->single_clip[1]=0; // The non-timeline blend replaced the lower snapshot.
             blend->remaining=fmaxf(0,.13f-blend->step);
         }
         blend->source=source;
@@ -639,20 +651,40 @@ static void sample_palette(Keys keys,Matrix *result){
     }
 }
 static ScriptFrames timeline_previous;
-static Matrix timeline_current[MAX_BONES],timeline_old[MAX_BONES],timeline_channels[2][MAX_BONES];
-static void timeline_sample(unsigned slot,unsigned layer,unsigned clip,float time,Keys fallback,Matrix *out){
+static Matrix timeline_current[MAX_BONES],timeline_old[MAX_BONES];
+static bool timeline_sample(unsigned slot,unsigned layer,unsigned clip,float time,Keys fallback,Matrix *out){
     Keys frame=fallback;ScriptFrames *cache=layer?script_frames+slot:action_frames+slot;
     if(layer>1)cache=&timeline_previous;
-    bank_keys(cache,clip,time,true,&frame);sample_palette(frame,out);
+    bool found=bank_keys(cache,clip,time,true,&frame);sample_palette(frame,out);return found;
 }
-static void timeline_channel(const Pose *p,unsigned layer,Matrix *out){
+static const Matrix *timeline_channel(const Pose *p,unsigned layer){
     const RetailMotion *m=motion+p->slot;const ActorTimeline *timeline=&m->timeline;
     const AnimationEvaluation *e=timeline->sample+layer;PoseBlend *history=pose_blends+p->slot;
     Matrix *snapshot=layer?history->from:history->upper_from;
     Matrix *displayed=layer?history->lower_displayed:history->upper_displayed;
     unsigned current=e->clip;
     if(m->secondary && current==timeline->source[1])current=m->gait;
-    timeline_sample(p->slot,layer,current,e->time,p->gait,timeline_current);
+    // A held frame or a full-body clip often supplies both channels with the
+    // exact same pose. Each channel still owns its transition snapshot.
+    bool single=current && !m->secondary && (layer || !timeline->aiming) &&
+        e->current==1 && e->snapshot==0 && e->previous==0;
+    if(single && history->channel_ready[layer]){
+        bool capture=history->generation[layer]!=timeline->layer[layer].generation;
+        if(!capture && history->single_clip[layer]==current && history->single_time[layer]==e->time)
+            return displayed;
+        size_t bytes=max_rig.mesh.bones*sizeof(Matrix);
+        // Even a zero blend weight can carry the snapshot's sign into a zero
+        // matrix element. Share the result only with an identical snapshot.
+        if(!layer && history->single_clip[1]==current && history->single_time[1]==e->time &&
+           !memcmp(capture?displayed:snapshot,history->from,bytes)){
+            if(capture)memcpy(snapshot,displayed,bytes);
+            history->generation[layer]=timeline->layer[layer].generation;
+            memcpy(displayed,history->lower_displayed,bytes);
+            history->single_clip[layer]=current;history->single_time[layer]=e->time;
+            return displayed;
+        }
+    }
+    bool found=timeline_sample(p->slot,layer,current,e->time,p->gait,timeline_current);
     if(m->secondary && e->clip==timeline->source[1] && m->direction_weight>0){
         timeline_sample(p->slot,2,m->secondary,e->time,p->gait,timeline_old);
         blend_palette(timeline_current,timeline_old,m->direction_weight,NULL);
@@ -677,15 +709,17 @@ static void timeline_channel(const Pose *p,unsigned layer,Matrix *out){
     history->generation[layer]=timeline->layer[layer].generation;
     if(e->previous>0)timeline_sample(p->slot,2,e->previous_clip,e->previous_time,p->gait,timeline_old);
     for(unsigned i=0;i<max_rig.mesh.bones;i++)for(unsigned r=0;r<3;r++)for(unsigned c=0;c<4;c++){
-        out[i].row[r][c]=timeline_current[i].row[r][c]*e->current+snapshot[i].row[r][c]*e->snapshot;
-        if(e->previous>0)out[i].row[r][c]+=timeline_old[i].row[r][c]*e->previous;
+        displayed[i].row[r][c]=timeline_current[i].row[r][c]*e->current+snapshot[i].row[r][c]*e->snapshot;
+        if(e->previous>0)displayed[i].row[r][c]+=timeline_old[i].row[r][c]*e->previous;
     }
-    finalize_palette(out,NULL);memcpy(displayed,out,sizeof(Matrix)*max_rig.mesh.bones);
+    finalize_palette(displayed,NULL);
+    history->single_clip[layer]=single && found?current:0;history->single_time[layer]=e->time;
+    return displayed;
 }
 static void resolve_timeline(const Pose *p){
     const RetailMotion *m=motion+p->slot;
-    timeline_channel(p,1,timeline_channels[1]);timeline_channel(p,0,timeline_channels[0]);
-    for(unsigned i=0;i<max_rig.mesh.bones;i++)resolved_palette[i]=timeline_channels[p->upper[i]?0:1][i];
+    const Matrix *lower=timeline_channel(p,1),*top=timeline_channel(p,0);
+    for(unsigned i=0;i<max_rig.mesh.bones;i++)resolved_palette[i]=p->upper[i]?top[i]:lower[i];
     if(has_hierarchy)bone_local_to_skin(resolved_palette,resolved_palette,bone_inverse,bone_parent,max_rig.mesh.bones);
     // A pipe/bat swing has its own authored arc. Keep its high/low source
     // poses, while avoiding a firearm correction that fights the swing.
@@ -754,11 +788,6 @@ static Point transform(const Matrix *m,Point p) {
     return q;
 }
 static Pose pose(const Animation *a,float pitch){return base_pose(a,pitch);}
-static Matrix bone(const Pose *p,unsigned id,Matrix *remember){
-    Matrix m=animated_bone(p,id);
-    if(remember)*remember=m;
-    return m;
-}
 static Matrix offhand_socket(const Matrix *wrist,Matrix right){
     if(!has_left_grip){right.row[0][3]=-right.row[0][3];return right;}
     Matrix socket;
@@ -775,11 +804,11 @@ void actor_draw_hand(unsigned instance,bool left,float result[3][4]) {
 // The follow camera must descend with the authored torso during a shoot-dodge.
 // This queries the source pose; it does not rotate or reposition any bone.
 float actor_camera_offset(const Animation *a){
-    Pose p=pose(a,0);Matrix m=bone(&p,torso.bone,NULL);
+    Pose p=pose(a,0);Matrix m=animated_bone(&p,torso.bone);
     return transform(&m,torso.position).y-torso.position.y;
 }
 Point actor_attachment(const Player *p,const Animation *a,bool hand) {
-    Pose posed=pose(a,p->pitch);Matrix m=bone(&posed,hand?max_rig.mesh.socket:torso.bone,NULL);
+    Pose posed=pose(a,p->pitch);Matrix m=animated_bone(&posed,hand?max_rig.mesh.socket:torso.bone);
     Point local=transform(&m,hand?(Point){0}:torso.position);
     float c=cosf(p->yaw),s=sinf(p->yaw);
     return (Point){p->position.x+c*local.x+s*local.z,p->position.y+local.y,p->position.z-s*local.x+c*local.z};
@@ -788,7 +817,7 @@ bool actor_projectile_frame(const Player *p,const Animation *a,const char *name,
     const char *const names[]={"neck","head","pelvis"};unsigned i=0;
     while(i<3 && strcmp(name,names[i]))i++;
     if(i==3)return false;
-    unsigned joint=hit_bones[i];Pose posed=pose(a,p->pitch);Matrix skin=bone(&posed,joint,NULL);
+    unsigned joint=hit_bones[i];Pose posed=pose(a,p->pitch);Matrix skin=animated_bone(&posed,joint);
     Matrix frame=bone_compose_frame(&skin,bone_rest+joint);
     float c=cosf(p->yaw),s=sinf(p->yaw);
     for(unsigned k=0;k<3;k++)axes[k]=(Point){c*frame.row[0][k]+s*frame.row[2][k],frame.row[1][k],-s*frame.row[0][k]+c*frame.row[2][k]};
@@ -809,8 +838,8 @@ bool actor_emitter_frame(unsigned slot,unsigned owner,const char *name,Point *or
 }
 Point actor_hand_point(const Player *p,const Animation *a,bool left,Point offset) {
     Pose pose_data=pose(a,p->pitch);
-    Matrix gun=bone(&pose_data,max_rig.mesh.socket,NULL);
-    if(left){Matrix wrist=bone(&pose_data,arms[1].hand,NULL);gun=offhand_socket(&wrist,gun);}
+    Matrix gun=animated_bone(&pose_data,max_rig.mesh.socket);
+    if(left){Matrix wrist=animated_bone(&pose_data,arms[1].hand);gun=offhand_socket(&wrist,gun);}
     Point local=transform(&gun,offset);
     float c=cosf(p->yaw),s=sinf(p->yaw);
     return (Point){p->position.x+c*local.x+s*local.z,p->position.y+local.y,p->position.z-s*local.x+c*local.z};
@@ -840,18 +869,29 @@ void actor_prepare(const Animation *a,float pitch,unsigned instance,bool embedde
             memset(cast->vertices[i].color,255,sizeof cast->vertices[i].color);
         }
     }
+    // The cast list and blend histories can be reordered independently.
+    // Match the exact vertex buffer contents to the displayed palette before
+    // reusing it. Always advance the animation and transition state first.
+    Pose pose_data=pose(a,pitch);
+    resolve_palette(&pose_data);
+    const Matrix *palette=resolved_palette;
+    PoseBlend *history=pose_blends+a->slot;
+    size_t bytes=r->mesh.bones*sizeof(*palette);
+    ActorLight light=illumination[instance];
+    bool reuse=stamp->tick && history->valid && stamp->skin_id==history->skin_id &&
+        stamp->embedded_weapon==embedded_weapon && (!embedded_weapon || stamp->weapon==a->weapon) &&
+        (!dynamic_lighting || !memcmp(&light,&stamp->light,sizeof light)) &&
+        !memcmp(palette,history->displayed,bytes);
     stamp->embedded_weapon=embedded_weapon;stamp->tick=now;stamp->gait=a->gait;
     stamp->action=a->action;stamp->weapon=a->weapon;stamp->scripted=a->scripted;
+    if(reuse)return;
+    stamp->skin_id=history->skin_id=++next_skin_id;
+    stamp->light=light;
+    memcpy(history->displayed,palette,bytes);
+    history->valid=true;
     DrawVertex *buffer=cast?cast->vertices:r->buffer[slot];
-    Pose pose_data=pose(a,pitch);
-    Matrix palette[MAX_BONES];
-    for (unsigned i=0;i<r->mesh.bones;i++){
-        palette[i]=bone(&pose_data,i,pose_blends[a->slot].displayed+i);
-        if(i==r->mesh.socket)stamp->hand=palette[i];
-    }
-    pose_blends[a->slot].valid=true;
+    stamp->hand=palette[r->mesh.socket];
     stamp->left_hand=offhand_socket(palette+arms[1].hand,stamp->hand);
-    ActorLight light=illumination[instance];
     Point incoming[MAX_BONES];
     if(dynamic_lighting)for(unsigned j=0;j<r->mesh.bones;j++){
         const Matrix *m=palette+j;Point d=light.direction;
@@ -896,11 +936,8 @@ void actor_prepare(const Animation *a,float pitch,unsigned instance,bool embedde
     }
     GSPGPU_FlushDataCache(buffer,r->ends[embedded_weapon?a->weapon+1:0].corners*sizeof(*buffer));
 }
-bool actor_face(unsigned instance,const char *skin,unsigned variant) {
-    if(instance>active_cast || variant>2)return false;
-    Rig *r=instance?cast_instances[instance-1].rig:&max_rig;
-    face_variant[instance]=variant;
-    if(!variant || r->checked_faces)return true;
+static bool load_faces(Rig *r,const char *skin){
+    if(r->checked_faces)return true;
     char path[96];snprintf(path,sizeof path,"faces/%s.face",skin);
     FILE *f=campaign_file(path);r->checked_faces=true;
     if(!f)return true;
@@ -913,6 +950,25 @@ bool actor_face(unsigned instance,const char *skin,unsigned variant) {
         }
     }
     fclose(f);return ok;
+}
+bool actor_warm_nearby(const char *skin,bool face,unsigned *budget){
+    Rig *r=NULL;
+    for(unsigned i=0;i<CAST_SLOTS;i++)
+        if(cast_names[i][0] && !strcmp(cast_names[i],skin)){r=cast_rigs+i;break;}
+    // Large stages can skip the general cast preload entirely. Warm only a
+    // few nearby bodies using the normal texture limits. A miss can retry
+    // when the actor actually enters the draw list.
+    if(!r && *budget && linearSpaceFree()>768*1024){
+        r=cast_rig(skin);
+        if(r)(*budget)--;
+    }
+    return !r || !face || load_faces(r,skin);
+}
+bool actor_face(unsigned instance,const char *skin,unsigned variant) {
+    if(instance>active_cast || variant>2)return false;
+    Rig *r=instance?cast_instances[instance-1].rig:&max_rig;
+    face_variant[instance]=variant;
+    return !variant || load_faces(r,skin);
 }
 Point actor_center(void){
     Point lo=max_rig.posed[0],hi=lo;

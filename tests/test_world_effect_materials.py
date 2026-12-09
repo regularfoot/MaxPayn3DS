@@ -8,7 +8,7 @@ import sys
 import unittest
 from PIL import Image
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
-from campaign_materials import MaterialRule,volumetric_material,volumetric_mesh
+from campaign_materials import MaterialRule,static_triangles,volumetric_material,volumetric_mesh
 from native_texture import RGBA8,RGBA4
 from pack_campaign import pack_level
 RULES={'nocollision':MaterialRule(0,True,True,True,15),'metal':MaterialRule(7,True,True,True,15)}
@@ -26,7 +26,7 @@ def mesh(materials,prop=False,solid=False):
     coords=[N(vertex_idx=i,uv=N(u=0.,v=0.),lightmap_uv=N(u=.5,v=.5)) for i in range(3)]
     transform=[[1,0,0],[0,1,0],[0,0,1],[0,0,0]]
     return N(vertices=N(vertices=points),texture_vertices=N(texture_vertices=coords),
-             polygons=N(polygons=[N(material=m,lightmap=None,texture_vertex_idx=0,num_vertices=3) for m in materials]),
+             polygons=N(polygons=[N(id=i,material=m,lightmap=None,texture_vertex_idx=0,num_vertices=3) for i,m in enumerate(materials)]),
              static_mesh_id=0,shared_name='::room::lamp::halo.DO',
              config=N(dynamic_collisions=solid,bullet_collisions=False),
              properties=N(room_id=0,object_to_room_transform=transform))
@@ -43,6 +43,27 @@ def pack(static,props):
     return [struct.unpack_from('<HHiI',raw,at+80+12*i) for i in range(batches)],raw,offsets
 
 class EffectMaterials(unittest.TestCase):
+    def test_missing_trail_support_uses_only_the_authored_top(self):
+        corner=material('Blood_DragStain03_Corner_128x128.JPG',(160,0,0,255))
+        overlay=material('BLOODFLOW01',(180,0,0,128))
+        corner.category_name=overlay.category_name='graffiti'
+        room=mesh([corner,overlay,corner])
+        points=[N(x=x,y=7.,z=z) for x,z in [(0,0),(0,1),(1,0)]]
+        room.vertices.vertices=points
+        top,flow,underside=room.polygons.polygons
+        top.normal=flow.normal=(0,1,0)
+        underside.normal=(0,-1,0)
+        bsp=N(vertices=N(vertices=points),polygons=N(polygons=[]))
+        level=N(static_meshes=N(static_meshes=[room]),bsp=bsp)
+        expected=[(0,(0,7.,0),(0,7.,1),(1,7.,0),1,'externalwall')]
+        self.assertEqual(list(static_triangles(level)),expected)
+        # A disc that already supplies the face must keep exactly one copy.
+        bsp.polygons.polygons.append(N(static_mesh_id=0,polygon_id=top.id,
+                                      vertex_idx=0,num_vertices=3,normal=N(y=1)))
+        self.assertEqual(list(static_triangles(level)),expected)
+        corner.category_name='nodecals'
+        self.assertEqual(list(static_triangles(level)),[expected[0][:-1]+('nodecals',)])
+
     def test_dim_halo_keeps_gradients_and_cannot_write_depth(self):
         batches,raw,offsets=pack(mesh([material('HALO03.JPG',(120,180,240,59))]),[])
         base,light,owner,count=batches[0]

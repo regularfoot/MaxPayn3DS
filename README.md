@@ -1,6 +1,10 @@
 # MaxPayn3DS
 
-**MaxPayn3DS** is a fan-made native Max Payne port for **Old 3DS and New 3DS**, playable through the Homebrew Launcher. Version **0.2.7** fixes the black screen after the Part II prologue nightmare, restores scripted NPC activation and outdoor breath effects, and moves the interaction indicator away from the aiming dot. The reported nightmare scene now completes on a physical 3DS. [Full changelog](CHANGELOG.md)
+**MaxPayn3DS** is a fan-made native Max Payne port for **Old 3DS and New 3DS**, playable through the Homebrew Launcher. This is an early-access port. You need your own supported Xbox copy.
+
+**Version 0.2.8** improves frame pacing, character animation performance and the follow, death and pause cameras. It fixes the red trail in the second nightmare, the burning restaurant escape, the drawbridge, the crane and the mansion door sequence. It also restores missing comic narration and corrects several lighting effects. [Full changelog](CHANGELOG.md)
+
+[Download 0.2.8](https://github.com/regularfoot/MaxPayn3DS/archive/refs/tags/v0.2.8.zip) · [Build on Windows or macOS](#easy-build--windows-and-macos)
 
 ![MaxPayn3DS on Nintendo 3DS](docs/maxpayn3ds-poster.png)
 
@@ -23,7 +27,9 @@ Open **Options → Graphics** to select environment and sky texture limits indep
 | Environment | 128 | Auto (512), 128, 256, 512 |
 | Sky | Auto (128), 128, 256 | Auto (512), 128, 256, 512, 1024 |
 
-Old 3DS uses a bounded animation read-ahead cache to reduce SD access during combat. It is sized after stage loading, leaves memory available for other assets, and can be discarded when textures or geometry need the space. New 3DS keeps its previous cache policy. This changes animation streaming without lowering texture quality or reducing enemy updates.
+Both models reuse character vertices while the pose, equipment and lighting stay unchanged. Old 3DS can also use a larger animation cache when memory permits. The game can release that cache when textures or geometry need the space.
+
+The shoulder camera turns with Max and smooths changes in height on stairs. During a death sequence the camera follows the falling character and checks for walls. Pausing eases into an orbit around Max. Resuming restores the original view and zoom.
 
 Under **Options → Aim**, stick and touch aiming have separate horizontal and vertical sensitivity from **25% to 250%**, in steps of 5%. Gyroscope sensitivity remains independently adjustable on each axis from **25% to 200%**. **Options → Gyroscope → Dead Zone** adjusts drift suppression from **0 to 5 degrees/second**, in **0.5-degree** steps; the default is **1.5 degrees/second**. The dead zone is applied before sensitivity, so increasing sensitivity does not amplify motion below the threshold. If the camera drifts steadily with gyro aiming active, select **Calibrate Gyroscope**, place the console on a steady surface and leave it still until the check finishes (about three seconds). The saved calibration compensates sensor bias on all three axes; movement during the sample is rejected. Hold left or right to adjust repeatedly, use the touch-screen minus and plus buttons, or drag the slider. Existing sensitivity settings migrate when the updated configuration is first loaded.
 
@@ -85,10 +91,7 @@ do not require administrator privileges or change system Python. Neither a
 compiler nor the 3DS SDK needs to be installed by the player: audited precompiled
 port code is included as a build input, without any Xbox resources.
 
-**Updating:** download the new project files and rerun the builder with your own
-image. Replace the completed `.3dsx` and `.smdh` on the SD card, keeping saves and
-settings. The existing manual source-build instructions remain available below.
-Original game data is not included in the repository or downloaded by the scripts.
+**Updating to 0.2.8** requires a fresh build because the 3DSX contains the converted levels, character models and audio tables. Extract the new release into a fresh folder, run the launcher with your disc image and replace only the game’s `.3dsx` and `.smdh` files on the SD card. Keep the existing saves and settings in `3ds/maxpayne/`. No original game data is included or downloaded by the scripts.
 
 <a id="build-and-install"></a>
 
@@ -117,16 +120,7 @@ Use a separate checkout for each disc to keep the generated files separate. To c
 
 The campaign build writes `dist/native-full/3ds/maxpayne/maxpayne.3dsx`. Copy it to `3ds/maxpayne/maxpayne.3dsx` on your SD card and run it through the Homebrew Launcher. The game writes saves and settings beside the executable. Set `GAME_DISC` if you extracted the game to a different directory, and `ASSET_PYTHON` if your converters use a separate Python environment. The full 3DSX embeds your locally prepared game data.
 
-When updating from 0.1.0, rerun asset conversion as well as the native build to regenerate weapon draw runs, particle atlases, and sky mip levels. With an existing 0.1.1 or earlier 0.2.0 data set, regenerate the lower-screen assets before rebuilding so the antialiased fonts and sharper health silhouette match the executable:
-
-```sh
-python3 scripts/pack_ui.py game build/native-assets
-make native-full
-```
-
-When updating from 0.2.3 or earlier, regenerate the character assets to include the higher-resolution clothing from your Xbox disc. Run `python3 scripts/pack_native.py game build/native-assets` and `make campaign-assets` before `make native-full`. If your build uses two voice languages, pass the same voice-disc options described below. You can keep your existing saves and settings.
-
-Adding a second voice language also requires the optional conversion below.
+For a manual upgrade to 0.2.8, regenerate the native assets and campaign data using the commands above. If you use two voice languages, repeat the optional conversion below before the final build.
 
 ### Optional second voice language
 
@@ -145,13 +139,9 @@ The second source must also be your own extracted Xbox copy. The voice packer co
 
 ## Testing status
 
-The click-to-build scripts retain the existing embedded-data 3DSX format and
-leave gameplay, rendering and save code unchanged. Automatic tool setup and
-builder checks passed on Windows and macOS. A complete NTSC conversion on macOS
-produced all 1,561 embedded resources byte-for-byte identical to the existing
-English 0.2.7 build. The resulting 3DSX replayed the Part II prologue through the
-next chapter and return of control in Azahar with an Old 3DS profile.
-[Windows/macOS checks](https://github.com/regularfoot/MaxPayn3DS/actions/runs/46630638238).
+For 0.2.8, automated checks cover all 67 campaign transitions, both nightmare trails and all 47 converted character bodies. Targeted Azahar replays also check frame timing and save restoration. Performance on a physical Old or New 3DS can differ. See the [changelog](CHANGELOG.md) for the scope of testing.
+
+The Windows and macOS launchers were introduced after 0.2.7. [Earlier Windows/macOS checks](https://github.com/regularfoot/MaxPayn3DS/actions/runs/46630638238) covered tool setup and the builder. An NTSC conversion on macOS reproduced all 1,561 resources of the English 0.2.7 build.
 
 For 0.2.7, the tester confirmed that the previously blocked Part II prologue scene completes on a physical 3DS. An Old 3DS profile in Azahar replayed the scene from a copy of the console save before the door through the next chapter’s opening and return of control; a save already stuck in the scene also progressed. Targeted native replays covered the train chase and both final rooftop cinematics. Automatic checks covered 15,306 forward/reverse animation-endpoint cases across all 69 maps, every level opening, the original event tables, and all 67 campaign transitions. Of 141 cinematic start points, 129 completed in isolation, eight more completed in their level openings, and three required native emulator context. One unreferenced original camera chain was left unchanged. These checks verify script progression and completion, not the visual correctness of every cutscene. Packaging now runs the endpoint and level-opening regressions automatically.
 

@@ -176,10 +176,13 @@ def validate_assets(native, campaign, locale, disc=None):
         from verify_weapon_effects import verify as verify_effects
         from pack_campaign import verify_lights
         from pack_campaign_movies import MOVIES
+        import comic_audio
         from xbox_disc import movie_source
         for name in MOVIES:
             if bool(movie_source(disc,name)) != (campaign/(name+'.mpv')).is_file():
                 raise ValueError('Incomplete disc movies: '+name)
+        pages=campaign/'pages'
+        comic_audio.verify(comic_audio.sources(disc,pages),pages)
         verify_animations(disc,campaign)
         verify_effects(disc,campaign)
         verify_lights(disc,campaign)

@@ -15,7 +15,11 @@ typedef struct {
     bool enabled,inside,reverse,paused,invulnerable,dead,hostile,activated,infinite_ammo,loot_collected,pass_projectiles,immortal;
 } EntityState;
 typedef struct {uint16_t path,key,owner;bool parented;float time;} CameraPath;
+typedef struct {char skin[64];float top,bottom,radius,health,slow;uint8_t autoaim,timed,reserved[2];} Combatant;
+_Static_assert(sizeof(Combatant)==88,"combatant bank layout");
 typedef struct {
+    Combatant *combatants;
+    const Combatant **by_actor;
     bool skip_death_view,can_use,dodge_immortal,dodge_pass_projectiles;
     bool exits[DIRECTOR_EXITS],ai_exits[DIRECTOR_EXITS],controls,player_slow,collision_dirty,novel,finished,autosave,widescreen,failed,reload;
     uint16_t notes[DIRECTOR_NOTES],note_count,next_level,objective,camera;
@@ -27,8 +31,10 @@ typedef struct {
     const EntityDef *def;
     EntityState *state;
     bool *requires_combat_target;
+    FILE *journal;
 } Director;
 typedef void (*DirectorAction)(unsigned target,const char *op,const char *const *args,unsigned count);
+void director_log_player_death(unsigned owner,const char *cause);
 void director_mesh_contact(bool (*contact)(unsigned prop));
 void director_collision_relevance(bool (*relevant)(unsigned prop));
 extern Director director;
@@ -68,7 +74,9 @@ bool director_player(Player *p,unsigned room,bool use);
 void director_activate_character(unsigned entity);
 void director_character_contacts(void);
 void director_pierce_prop(unsigned prop,unsigned owner,float damage);
+void director_trajectory(Point start,Point end,unsigned room,unsigned owner,bool continuing);
 void director_bullet(Point start,Point impact,unsigned room,int prop,float damage,unsigned owner);
+void director_repair_fire_checkpoint(void);
 void director_restore_poses(void);
 bool director_pose_started(unsigned entity);
 void director_resume_pose(unsigned entity,bool started);

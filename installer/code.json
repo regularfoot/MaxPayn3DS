@@ -1,18 +1,18 @@
 {
   "builder_format": 1,
-  "version": "0.2.7",
-  "source_sha256": "4efeaea653f8178cbf75c4de0557d7689d86e0dfb657c7d3f618d6884f519c36",
+  "version": "0.2.8",
+  "source_sha256": "5271aa208b32341156c4418de5177ffb0c9ac6546f7d86aa56e596071c274ab8",
   "languages": {
     "en": {
       "files": {
-        "engine.bin": "8f88cd73873303fa94eb2d02532523955446c38b6f7f15f0dd8fa8e520534fab",
-        "maxpayne.smdh": "d308fea4383e42558bb3cc7aae59eea7b1e3d539a2cee9923da951dbac40fba2"
+        "engine.bin": "eb94e085d4c1e63d982e81b4d883f4cd14fabf341912458ef3e2541bcfcad11a",
+        "maxpayne.smdh": "456322098fca47e0f2c627a0f496e051f70c358a01433de02d4c592e4dc496a2"
       }
     },
     "ru": {
       "files": {
-        "engine.bin": "15e3dbc50c6af329455951b27911f961df754c79f645b346d43e16c5ca6afbe3",
-        "maxpayne.smdh": "e1dae3852b1d04aeba672a2ed2e37dc9e26a3655545930e1ccf4d95f121713a1"
+        "engine.bin": "ea8b6535f7f95ee242c9ea67293812f4beae75a9f39f859ec9800285228d2877",
+        "maxpayne.smdh": "a5eae5c2274c0eae9eff40b2867628d5714b5c6044db005af101aeea2361f952"
       }
     }
   }

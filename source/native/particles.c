@@ -6,11 +6,12 @@
 #include "director.h"
 #include "texture.h"
 #include "particle_layer.h"
+#include "particle_share.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum { LIMIT=160, PAGES=64, CLIP_VERTICES=10, TRIANGLE_VERTICES=(CLIP_VERTICES-2)*3 };
+enum { LIMIT=160, GENERAL_SLOTS=LIMIT-8, PAGES=64, CLIP_VERTICES=10, TRIANGLE_VERTICES=(CLIP_VERTICES-2)*3 };
 typedef struct {char name[64];uint16_t frames[4];uint8_t kind,loop;uint16_t reserved;float area;} Definition;
 typedef struct {Point pos,velocity;float age,life,size;uint16_t effect,room,owner,layer,variant,flip;float angle,spin;Point low,high;} Sprite;
 typedef struct {Point point;float u,v;} Vertex;
@@ -32,6 +33,11 @@ static C3D_Tex pages[PAGES];
 static unsigned num_defs,num_pages,cursor,seed;
 static Sprite sprites[LIMIT];
 ParticleSource particle_sources[PARTICLE_SOURCES];
+// Index zero denotes an ordinary effect. Keep this transient accounting
+// outside ParticleSource so old checkpoints retain their original layout.
+static ParticleShare shares[PARTICLE_SOURCES+1];
+static uint8_t field_slot[LIMIT];
+_Static_assert(PARTICLE_SOURCES<=UINT8_MAX,"Particle source index");
 typedef struct {Point origin,forward,up;unsigned bone;bool ready;} Attachment;
 static Attachment attachments[PARTICLE_SOURCES];
 static const char *const attachment_bones[]={"","neck","head","pelvis"};
@@ -162,6 +168,7 @@ bool particles_open(void) {
     if(!ok){particles_close();return false;}
     num_defs=h.defs;memset(sprites,0,sizeof sprites);memset(particle_sources,0,sizeof particle_sources);
     memset(attachments,0,sizeof attachments);
+    memset(shares,0,sizeof shares);memset(field_slot,0,sizeof field_slot);
     blood_effect=police_effect=0;
     for(unsigned i=0;i<num_defs;i++){
         if(!strcmp(defs[i].name,"blood_medium"))blood_effect=i+1;
@@ -312,13 +319,58 @@ static bool liquid_ceiling(ClipBox *box,unsigned room,Point marker){
     box->high.y=lid.point.y-.005f;
     return true;
 }
+static void field_shares(void){
+    memset(shares,0,sizeof shares);
+    Point player=director.state[0].position;
+    for(unsigned i=0;i<PARTICLE_SOURCES;i++){
+        ParticleSource s=particle_sources[i];
+        if(!s.effect || !particle_fire_hazard(defs[s.effect-1].name))continue;
+        unsigned room=director.state[s.owner].room;
+        Point marker;director_pose(s.owner,&marker,NULL,NULL);
+        float nearest=INFINITY;
+        for(unsigned view=campaign_first_view(room);view!=255;view=campaign_next_view(view)){
+            if(!campaign_view_enabled(view,director.exits))continue;
+            Player body={.position=marker};
+            if(!campaign_placement(room,view,&body))continue;
+            float x=body.position.x-player.x,y=body.position.y-player.y,z=body.position.z-player.z;
+            nearest=fminf(nearest,x*x+y*y+z*z);
+        }
+        if(isfinite(nearest))
+            shares[i+1].weight=particle_field_weight(groups[s.effect-1].capacity,defs[s.effect-1].area,sqrtf(nearest));
+    }
+    particle_share_targets(shares,PARTICLE_SOURCES+1,GENERAL_SLOTS);
+    for(unsigned i=0;i<LIMIT;i++)if(field_slot[i]){
+        ParticleSource s=particle_sources[field_slot[i]-1];
+        Sprite *p=sprites+i;
+        if(p->age>=p->life || p->owner!=s.owner || p->effect+1!=s.effect)field_slot[i]=0;
+        else shares[field_slot[i]].live++;
+    }
+}
+
+static int reclaim_sprite(unsigned slots,unsigned field,bool burst,bool anchored){
+    bool needs=shares[field].live<shares[field].target;
+    if(!needs && !burst && !anchored)return -1;
+    int best=-1,rank=0;float oldest=-1;
+    for(unsigned i=0;i<slots;i++){
+        const Sprite *p=sprites+i;const Definition *d=defs+p->effect;
+        if((unsigned)p->effect+1==blood_effect)continue;
+        int priority=particle_reclaim_rank(shares[field_slot[i]],d->loop && d->kind==0,d->loop,needs,burst,anchored);
+        if(!priority || priority<rank)continue;
+        float age=p->age/p->life;
+        if(priority>rank || age>oldest){best=(int)i;rank=priority;oldest=age;}
+    }
+    return best;
+}
+
 static void emit_layers(unsigned owner,unsigned id,unsigned room,Point marker,Point forward,Point up,
                         float begin,float end,ClipBox *box,const Burst *burst){
     const ParticleGroup *g=groups+id;
     unsigned used=0;
+    unsigned source=burst?0:(unsigned)(box-boxes)+1;
+    unsigned field=shares[source].weight>0?source:0;
     bool prepared=false,bounded=!burst && !strcmp(defs[id].name,"fire_fireplace");
     bool liquid=!strcmp(defs[id].name,"water_cooler_bubbles"),contained=false;
-    bool anchored=!burst && box>=boxes && box<boxes+PARTICLE_SOURCES && attachments[box-boxes].bone;
+    bool anchored=source && attachments[source-1].bone;
     Point right={0},origin=marker;
     box->ttl-=end-begin;
     for(unsigned i=0;i<g->count;i++){
@@ -356,25 +408,19 @@ static void emit_layers(unsigned owner,unsigned id,unsigned room,Point marker,Po
             float lifetime=particle_lerp(life[0],life[1],random_unit());
             if(lifetime<=0 || (size[0]<=0 && size[1]<=0))continue;
             // Keep a few sprites available for a character hit during heavy gunfire.
-            unsigned slots=id+1==blood_effect?LIMIT:LIMIT-8;
+            unsigned slots=id+1==blood_effect?LIMIT:GENERAL_SLOTS;
             unsigned first_slot=cursor<slots?cursor:0,free_index=first_slot;
             while(sprites[free_index].age<sprites[free_index].life){
                 if(++free_index==slots)free_index=0;
                 if(free_index==first_slot){
-                    if(!burst && !anchored)return;
-                    // Snow and other looping scenery must not suppress a hit
-                    // or muzzle effect when the shared 3DS pool is full. A
-                    // bone-bound breath may replace snow, but not combat FX.
-                    int oldest=-1;float age=-1;
-                    for(unsigned k=0;k<slots;k++)if(defs[sprites[k].effect].loop &&
-                        (burst || defs[sprites[k].effect].kind==0)){
-                        float fraction=sprites[k].age/sprites[k].life;
-                        if(fraction>age){oldest=(int)k;age=fraction;}
-                    }
-                    if(oldest<0)return;
-                    free_index=(unsigned)oldest;break;
+                    int slot=reclaim_sprite(slots,field,burst!=NULL,anchored);
+                    if(slot<0)return;
+                    free_index=(unsigned)slot;break;
                 }
             }
+            if(field_slot[free_index])shares[field_slot[free_index]].live--;
+            field_slot[free_index]=field;
+            if(field)shares[field].live++;
             cursor=(free_index+1)%LIMIT;used++;
             Point q;
             if(l->sphere){
@@ -516,6 +562,7 @@ void particles_light(unsigned room,Point target,IncidentLight *light){
 }
 void particles_tick(float dt) {
     last_step=dt;
+    if(groups)field_shares();
     if(drag_count)memset(drag_factors,0,drag_count*sizeof *drag_factors);
     lamp_time=fmodf(lamp_time+dt,628.31853f);
     for(unsigned i=0;i<PARTICLE_SOURCES;i++){
@@ -577,6 +624,9 @@ void particles_tick(float dt) {
             p->pos.x=fminf(p->high.x,fmaxf(p->low.x,p->pos.x));
             p->pos.z=fminf(p->high.z,fmaxf(p->low.z,p->pos.z));
             if(p->pos.y<p->low.y || p->pos.y>p->high.y)p->age=p->life;
+        }
+        if(p->age>=p->life && field_slot[i]){
+            shares[field_slot[i]].live--;field_slot[i]=0;
         }
     }
 }

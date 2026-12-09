@@ -37,35 +37,17 @@ typedef struct {uint32_t type;DropGrant grant[2];} Drop;
 static Drop *drops;
 static unsigned drop_count;
 static unsigned type_count;
-typedef struct {char skin[64];float top,bottom,radius,health,slow;uint8_t autoaim,timed,reserved[2];} Combatant;
-_Static_assert(sizeof(Combatant)==88,"combatant bank layout");
-static Combatant *combatants;
-static const Combatant **by_actor;
 static KillRewards rewards;
-static bool read_combatants(void){
-    FILE *f=campaign_file("combatants.bin");if(!f)return true;
-    struct {char tag[4];uint32_t count;} h;
-    bool ok=fread(&h,sizeof h,1,f)==1 && !memcmp(h.tag,"NPC1",4) && h.count && h.count<=128;
-    if(ok){
-        combatants=calloc(h.count,sizeof *combatants);by_actor=calloc(director.count,sizeof *by_actor);
-        ok=combatants && by_actor && fread(combatants,sizeof *combatants,h.count,f)==h.count && fgetc(f)==EOF;
-    }
-    fclose(f);
-    for(unsigned k=0;ok && k<h.count;k++){
-        const Combatant *c=combatants+k;
-        ok=memchr(c->skin,0,sizeof c->skin) && isfinite(c->top) && isfinite(c->bottom) && c->top>c->bottom &&
-           c->radius>0 && c->radius<=2 && c->health>=0 && isfinite(c->health) && c->slow>=0 && c->slow<=1 && c->autoaim<=1 && c->timed<=1;
-    }
-    for(unsigned i=0;ok && i<director.count;i++)if(!i || (director.def[i].flags&4)){
-        const char *name=director_text(director.def[i].model);
-        for(unsigned k=0;k<h.count;k++)if(!strcmp(combatants[k].skin,name)){by_actor[i]=combatants+k;break;}
-    }
-    return ok;
-}
 static ShotTarget *targets;
 static uint16_t *target_ids;
 static unsigned target_count;
 Projectile campaign_projectiles[PROJECTILE_LIMIT];
+// Transient contacts are rebuilt from position after loading an existing save.
+static PlatformContact resting_support[PROJECTILE_LIMIT];
+static Point resting_velocity[PROJECTILE_LIMIT];
+// NPC animation events occur after Max has moved for this tick. Start a new
+// round at that instant, rather than giving it the elapsed tick for free.
+static bool just_emitted[PROJECTILE_LIMIT];
 
 void combat_close(void) {
     memset(blood_decals,0,sizeof blood_decals);
@@ -75,8 +57,11 @@ void combat_close(void) {
     free(cues);cues=NULL;free(cue_index);cue_index=NULL;
     free(visuals);visuals=NULL;
     free(types);free(bursts);free(targets);free(drops);drops=NULL;drop_count=0;
-    types=NULL;bursts=NULL;targets=NULL;type_count=0;rewards=(KillRewards){0};free(combatants);combatants=NULL;free(by_actor);by_actor=NULL;
+    types=NULL;bursts=NULL;targets=NULL;type_count=0;rewards=(KillRewards){0};
     memset(campaign_projectiles,0,sizeof campaign_projectiles);
+    for(unsigned i=0;i<PROJECTILE_LIMIT;i++)resting_support[i]=(PlatformContact){.prop=-1};
+    memset(resting_velocity,0,sizeof resting_velocity);
+    memset(just_emitted,0,sizeof just_emitted);
 }
 static bool read_drops(FILE *file,unsigned types_count){
     struct {char tag[4];uint32_t count;} h;
@@ -161,7 +146,7 @@ bool combat_open(void) {
            t->first+t->count<=h.bursts && isfinite(t->speed) && isfinite(t->damage);
     }
     fclose(file);
-    if(!ok || !read_combatants()) {combat_close();return false;}
+    if(!ok) {combat_close();return false;}
     type_count=h.types;
     const char *const blood[]={"blood_bullet","blood_bullet_small","blood_bullet_large"};
     for(unsigned i=0;visuals && i<3;i++){
@@ -181,7 +166,7 @@ bool combat_valid(void) {
 static Point along(Point p,Point v,float t) {return (Point){p.x+t*v.x,p.y+t*v.y,p.z+t*v.z};}
 static float length(Point p) {return sqrtf(p.x*p.x+p.y*p.y+p.z*p.z);}
 bool combat_waits_for_target(unsigned actor) {
-    const Combatant *c=actor && by_actor?by_actor[actor]:NULL;
+    const Combatant *c=actor && director.by_actor?director.by_actor[actor]:NULL;
     const EntityState *e=director.state+actor;
     // The authored wait state can be used by allies such as the subway escort.
     // An actor excluded from targeting needs an explicit opponent or combat order.
@@ -195,7 +180,7 @@ static void prepare_targets(unsigned owner,unsigned room) {
         EntityState *e=director.state+i;
         bool active=i!=owner &&
                     e->room==room && e->enabled && !e->dead && !e->pass_projectiles && (i || !director.dodge_pass_projectiles);
-        const Combatant *c=by_actor?by_actor[i]:NULL;
+        const Combatant *c=director.by_actor?director.by_actor[i]:NULL;
         targets[slot]=(ShotTarget){.feet=e->position,.active=active,.crouched=active && campaign_actor_crouched(i),
             .bottom=c?c->bottom:0,.top=c?c->top:0,.radius=c?c->radius:0};
     }
@@ -240,7 +225,7 @@ static void harm(unsigned owner,unsigned actor,float damage) {
     else if(director.def[actor].flags&4)damage/=enemy_scale;
     director_hit(actor,damage);
     if(owner==0 && actor && (director.def[actor].flags&4) && director.state[actor].dead){
-        const Combatant *c=by_actor?by_actor[actor]:NULL;
+        const Combatant *c=director.by_actor?director.by_actor[actor]:NULL;
         rewards.timed+=c?c->timed:1;rewards.slow+=c?c->slow:.1f;rewards.health+=c?c->health:0;
     }
 }
@@ -249,7 +234,7 @@ static void direct_hit(unsigned owner,int actor,unsigned room,const Hit *hit,Poi
     if(actor<0) return;
     Point point=hit->point;
     float height=point.y-director.state[actor].position.y;
-    if(body_parts && actor!=0 && (!by_actor || !by_actor[actor] || by_actor[actor]->top>1)){
+    if(body_parts && actor!=0 && (!director.by_actor || !director.by_actor[actor] || director.by_actor[actor]->top>1)){
         bool crouched=campaign_actor_crouched((unsigned)actor);
         damage*=height>(crouched?.92f:1.55f)?5:height<(crouched?.43f:.72f)?.5f:1;
     }
@@ -269,7 +254,7 @@ typedef struct {
     Hit hit;
     int actor,prop;
     float travel;
-    bool geometry_only,large,emitted;
+    bool geometry_only,large,emitted,continuing;
     uint32_t *pierced;
 } RayPath;
 static bool cast_body(RayPath *ray,float limit){
@@ -317,7 +302,9 @@ static bool cast_path(RayPath *r,float range,unsigned owner,float damage,bool re
             r->prop=-1;r->travel+=boundary;return true;
         }
         if(!portal || depth==7){r->travel+=boundary;return false;}
-        if(report_segments)director_bullet(r->start,r->hit.point,r->room,-1,damage,owner);
+        if(report_segments)director_trajectory(r->start,r->hit.point,r->room,owner,r->continuing);
+        // A sensor on the far side may already contain the entry point.
+        r->continuing=false;
         r->room=exit.room;r->direction=campaign_transform(&exit,r->direction,true);
         float step=fminf(.002f,remaining-boundary);
         r->start=along(campaign_transform(&exit,r->hit.point,false),r->direction,step);
@@ -332,7 +319,7 @@ static bool target_ray(Point eye,Point target,float range,Point *dir,float *dist
     *dir=along((Point){0},delta,1.f / *distance);
     return true;
 }
-// The first segment is in the current room, even for an NPC looking in from outside.
+// The first segment is in the room from which we trace the aperture.
 static bool clear_segment(unsigned room,Point start,Point dir,float distance,int target_prop){
     Hit hit;int prop;
     return !campaign_ray_projectile(room,start,dir,distance,false,&hit,&prop) ||
@@ -353,18 +340,21 @@ bool combat_sight(unsigned room,Point eye,unsigned target_room,Point target,floa
     unsigned current=campaign_room_id();
     if(room==target_room){
         float distance;
-        return room==current && target_ray(eye,target,range,direction,&distance) &&
-               sight_clear(current,eye,*direction,distance,NULL);
+        return target_ray(eye,target,range,direction,&distance) &&
+               sight_clear(room,eye,*direction,distance,NULL);
     }
-    if(room!=current && target_room!=current)return false;
-    bool eye_here=room==current;
-    for(unsigned i=0;i<campaign_exit_count();i++){
-        const CampaignExit *exit=campaign_exit(i);
+    // Keep the existing direction for encounters involving Max. Scripted
+    // actors in two other rooms use the source room's own portal transform.
+    bool eye_here=target_room!=current;
+    unsigned from=eye_here?room:target_room;
+    for(unsigned i=0;;i++){
+        const CampaignExit *exit=campaign_room_exit(from,i);
+        if(!exit)break;
         if(exit->room!=(eye_here?target_room:room) || !director.exits[exit->id] || (activation && !director.ai_exits[exit->id]))continue;
         Point near=eye_here?eye:target,far=eye_here?target:eye;
-        Point other=campaign_from_neighbour(i,far);
+        Point other=campaign_from_room_neighbour(from,i,far);
         Point ray;float distance;
-        if(!target_ray(near,other,range,&ray,&distance) || !sight_clear(current,near,ray,distance,exit))continue;
+        if(!target_ray(near,other,range,&ray,&distance) || !sight_clear(from,near,ray,distance,exit))continue;
         *direction=eye_here?ray:along((Point){0},campaign_transform(exit,ray,true),-1);
         return true;
     }
@@ -380,7 +370,7 @@ unsigned combat_aim_target(const Player *p,unsigned previous,float cone,Point *d
         unsigned i=target_ids[slot_id];
         const EntityState *e=director.state+i;
         if(!e->hostile || !e->enabled || e->dead || e->pass_projectiles)continue;
-        if(by_actor && by_actor[i] && !by_actor[i]->autoaim)continue;
+        if(director.by_actor && director.by_actor[i] && !director.by_actor[i]->autoaim)continue;
         Point chest=e->position;chest.y+=campaign_actor_crouched(i)?.80f:1.18f;
         bool local=e->room==room;
         for(unsigned slot=0;slot<(local?1:exits);slot++){
@@ -435,7 +425,11 @@ void combat_hitscan(unsigned owner,unsigned room,const Camera *camera,Point shou
                     unsigned pellets,float damage,float range,const char *round,Effects *effects) {
     int type=round?projectile_id(round):-1;
     Visual *v=type>=0 && visuals?visuals+type:NULL;
-    bool travelling=slow_rounds && type>=0 && range>=5 && types[type].speed>0;
+    // Keep directed scenes and player controls on their existing timing.
+    // In live combat an approaching round must allow Max or cover to move.
+    bool incoming=owner && director.controls && (director.state[owner].aim==0 ||
+                  director.state[owner].aim>=director.count);
+    bool travelling=(slow_rounds || incoming) && type>=0 && range>=5 && types[type].speed>0;
     float spread=v && !travelling?v->accuracy/2500.f:0;
     for(unsigned i=0;i<pellets;i++) {
         Camera aim=*camera;
@@ -543,6 +537,8 @@ static bool launch_projectile(const char *name,unsigned owner,unsigned room,Poin
     for(unsigned i=0;i<limit;i++) if(!campaign_projectiles[i].active) {
         float speed=types[id].speed;
         if(v && v->scatter>0)speed*=1+v->scatter*(2.f*rand()/(float)RAND_MAX-1);
+        just_emitted[i]=previous && owner && director.controls;
+        resting_support[i].prop=-1;resting_velocity[i]=(Point){0};
         campaign_projectiles[i]=(Projectile){.position=origin,.velocity=along((Point){0},forward,speed),
             .owner=owner,.room=room,.type=id,.active=true};
         if(previous)memcpy(pierced[i],previous,sizeof pierced[i]);else memset(pierced[i],0,sizeof pierced[i]);
@@ -637,43 +633,89 @@ static void blast(const Projectile *p,const Burst *b) {
         if((melee && i==p->owner) || e->dead || !e->enabled || (i && !(d->flags&(4|16)))) continue;
         Point pos;director_pose(i,&pos,NULL,NULL);
         if(!i || d->flags&4){
-            const Combatant *c=by_actor?by_actor[i]:NULL;
+            const Combatant *c=director.by_actor?director.by_actor[i]:NULL;
             pos.y+=c?(c->bottom+c->top)*.5f:.85f;
         }
         float distance=blast_distance(p,e->room,pos,b->outer,d->prop==DIRECTOR_NONE?-1:d->prop);
         if(distance>b->outer)continue;
         float fraction=fminf(1,fmaxf(0,(distance-b->inner)/fmaxf(.001f,b->outer-b->inner)));
         harm(p->owner,i,b->near_damage+(b->far_damage-b->near_damage)*fraction);
+        if(!i && e->dead)director_log_player_death(p->owner,types[p->type].name);
     }
 }
-void combat_tick(float dt,Effects *effects) {
+static void release_drop(unsigned i){
+    Projectile *p=campaign_projectiles+i;
+    // A settled pickup can live indefinitely; resume its fall with a fresh
+    // airborne lifetime, without restarting a grenade's explosion timer.
+    if(p->dropped)p->age=0;
+    p->dropped=p->resting=false;p->velocity=resting_velocity[i];
+    resting_support[i].prop=-1;
+}
+void combat_capture_supports(void){
+    for(unsigned i=0;i<PROJECTILE_LIMIT;i++){
+        const Projectile *p=campaign_projectiles+i;
+        int previous=resting_support[i].prop;
+        resting_support[i]=(PlatformContact){.prop=-1};
+        if(!p->active || !p->resting || p->exploding)continue;
+        resting_support[i]=campaign_actor_support(p->room,p->position);
+        if(previous>=0 && resting_support[i].prop<0){
+            Point from=p->position;from.y+=.15f;Hit floor;int prop;
+            if(!campaign_floor_trace(p->room,from,.30f,&floor,&prop) || floor.normal.y<=.62f)release_drop(i);
+        }
+    }
+}
+void combat_ride_supports(float dt){
+    for(unsigned i=0;i<PROJECTILE_LIMIT;i++){
+        Projectile *p=campaign_projectiles+i;PlatformContact contact=resting_support[i];
+        if(!p->active || !p->resting || p->exploding || contact.prop<0)continue;
+        const CampaignProp *support=campaign_props+contact.prop;
+        if(support->hidden || !support->solid || (support->collision_mask && !(support->collision_mask&SCENE_BODY))){release_drop(i);continue;}
+        Point before=p->position;campaign_ride(contact,&p->position);
+        resting_velocity[i]=dt>0?along((Point){0},along(p->position,before,-1),1.f/dt):(Point){0};
+        CampaignExit exit;
+        if(campaign_actor_exit(p->room,before,p->position,&exit)){
+            p->position=campaign_transform(&exit,p->position,false);p->room=exit.room;
+            resting_velocity[i]=campaign_transform(&exit,resting_velocity[i],true);
+        }
+    }
+}
+static void tick_projectiles(float dt,Effects *effects,bool settling) {
     for(unsigned i=0;i<PROJECTILE_LIMIT;i++) {
         Projectile *p=campaign_projectiles+i;
         if(!p->active || p->dropped) continue;
+        if(just_emitted[i]){just_emitted[i]=false;continue;}
         Type *type=types+p->type;Visual *v=visuals?visuals+p->type:NULL;
+        // While the death camera runs, only settle loose items and debris.
+        // Do not advance damage, timers, script contacts or child emitters.
+        if(settling && (p->exploding || type->damage || type->impact || type->timed || type->count ||
+                        (!type->drop[0] && !(v && v->debris))))continue;
         const ContactRule *contact=contacts?contacts+p->type:NULL;
         Hit contact_hit;const Hit *explosion_hit=NULL;
         float previous_age=p->age;p->age+=dt;
         if(!p->exploding && !p->resting) {
-            phase_events(p,0,previous_age*30,p->age*30,p->velocity,NULL,effects);
+            if(!settling)phase_events(p,0,previous_age*30,p->age*30,p->velocity,NULL,effects);
             // Retail passes the level's gravity vector to every projectile;
             // GravityMultiplier scales that vector, not Earth's gravity.
             p->velocity.y-=game_gravity()*type->gravity*dt;
             float speed=length(p->velocity);
             RayPath ray={.room=p->room,.start=p->position,.direction=along((Point){0},p->velocity,1/fmaxf(.000001f,speed)),
-                .large=contact && !contact->small,.pierced=pierced[i],.geometry_only=contact?!contact->characters:type->damage<=0,
-                .emitted=p->owner && !(director.def[p->owner].flags&4)};
-            bool struck=cast_path(&ray,speed*dt,p->owner,type->damage,type->damage>0);
+                .large=contact && !contact->small,.pierced=pierced[i],.geometry_only=settling || (contact?!contact->characters:type->damage<=0),
+                .emitted=p->owner && !(director.def[p->owner].flags&4),.continuing=previous_age>0};
+            // Report the actual flight, including free travel before impact.
+            // Stationary damage fields, loose pickups and debris do not count.
+            bool report=!settling && speed*dt>0 && (type->damage>0 || type->count);
+            bool struck=cast_path(&ray,speed*dt,p->owner,type->damage,report);
             p->velocity=along((Point){0},ray.direction,speed);p->room=ray.room;
+            if(report)director_trajectory(ray.start,ray.hit.point,ray.room,p->owner,ray.continuing);
             if(struck) {
                 if(type->damage>0) {
                     bool bullet=!strncmp(type->name,"bullet_",7) && !type->impact && !type->timed;
                     direct_hit(p->owner,ray.actor,ray.room,&ray.hit,ray.direction,type->damage,bullet,p->type,effects);
-                    director_bullet(ray.start,ray.hit.point,ray.room,ray.prop,type->damage,p->owner);
+                    if(ray.prop>=0)director_pierce_prop((unsigned)ray.prop,p->owner,type->damage);
                 }
                 p->position=along(ray.hit.point,ray.hit.normal,.03f);
-                if(v && ray.actor<0)surface_impact(effects,p->owner,ray.room,&ray.hit,v->decal);
-                if(!cues && v && v->debris && v->sound[0] && p->age>.04f){
+                if(!settling && v && ray.actor<0)surface_impact(effects,p->owner,ray.room,&ray.hit,v->decal);
+                if(!settling && !cues && v && v->debris && v->sound[0] && p->age>.04f){
                     char group[40];snprintf(group,sizeof group,"%s",v->sound);char *key=strchr(group,'/');
                     if(key && director.state[p->owner].room==p->room){*key++=0;bank_scene_sound(p->owner,group,key,p->position,false,true);}
                 }
@@ -688,11 +730,11 @@ void combat_tick(float dt,Effects *effects) {
                     bool exhausted=(v && v->bounce==0) || (contact?speed<=contact->min_speed:length(p->velocity)<1.1f);
                     if(exhausted && (!ground_only || ray.hit.normal.y>.5f)){
                         p->velocity=(Point){0};p->resting=true;p->dropped=type->drop[0]!=0;
-                        phase_events(p,2,-1,0,ray.direction,&ray.hit,effects);
+                        if(!settling)phase_events(p,2,-1,0,ray.direction,&ray.hit,effects);
                         if(p->dropped)continue;
-                    }else phase_events(p,1,-1,0,ray.direction,&ray.hit,effects);
+                    }else if(!settling)phase_events(p,1,-1,0,ray.direction,&ray.hit,effects);
                 } else {
-                    phase_events(p,1,-1,0,ray.direction,&ray.hit,effects);
+                    if(!settling)phase_events(p,1,-1,0,ray.direction,&ray.hit,effects);
                     p->active=false;continue;
                 }
             } else p->position=ray.hit.point;
@@ -706,6 +748,8 @@ void combat_tick(float dt,Effects *effects) {
         } else if(p->age>10 || p->position.y< -1000) p->active=false;
     }
 }
+void combat_tick(float dt,Effects *effects){tick_projectiles(dt,effects,false);}
+void combat_settle_drops(float dt){tick_projectiles(dt,NULL,true);}
 const char *combat_mesh(const Projectile *p,bool *pickup) {
     if(!p->active) return NULL;
     Type *t=types+p->type;*pickup=p->dropped;

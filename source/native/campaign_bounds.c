@@ -12,10 +12,60 @@ typedef struct {Point a,b,c;} Face;
 static Bounds *boxes;
 static Face *faces;
 static Bounds *by_prop[CAMPAIGN_PROPS];
+enum { UNCHECKED, BOX_ONLY, FOOTPRINT };
+static uint8_t contact_shape[CAMPAIGN_PROPS];
 static unsigned room_begin[129];
+
+static float cross_xz(Point a,Point b,Point p){
+    return (b.x-a.x)*(p.z-a.z)-(b.z-a.z)*(p.x-a.x);
+}
+static bool same_xz(Point a,Point b){
+    return fabsf(a.x-b.x)<.001f && fabsf(a.z-b.z)<.001f;
+}
+static Point corner(Face f,unsigned i){return i==0?f.a:i==1?f.b:f.c;}
+
+// The bounds file only keeps walkable faces. For a prism, the two horizontal
+// caps describe its exact footprint. Internal diagonals can differ, but every
+// projected edge must occur an even number of times across both caps.
+static bool has_footprint(const Bounds *b){
+    if(!b->count)return false;
+    bool thin=b->hi.y-b->lo.y<.001f;
+    float area[2]={0,0};
+    unsigned edges[2]={0,0};
+    const Face *cap=faces+b->first;
+    for(unsigned i=0;i<b->count;i++){
+        Face f=cap[i];
+        unsigned top=!thin && fabsf(f.a.y-b->hi.y)<.001f;
+        float y=top?b->hi.y:b->lo.y;
+        if(fabsf(f.a.y-y)>.001f || fabsf(f.b.y-y)>.001f || fabsf(f.c.y-y)>.001f)return false;
+        for(unsigned j=0;j<3;j++){
+            Point p=corner(f,j);
+            if(fabsf(p.x-b->lo.x)<.001f)edges[top]|=1;
+            if(fabsf(p.x-b->hi.x)<.001f)edges[top]|=2;
+            if(fabsf(p.z-b->lo.z)<.001f)edges[top]|=4;
+            if(fabsf(p.z-b->hi.z)<.001f)edges[top]|=8;
+        }
+        area[top]+=.5f*fabsf(cross_xz(f.a,f.b,f.c));
+    }
+    float box=(b->hi.x-b->lo.x)*(b->hi.z-b->lo.z);
+    if(edges[0]!=15 || area[0]<=0 || area[0]>=box*.9999f)return false;
+    if(thin)return true;
+    if(edges[1]!=15 || area[1]<=0 || fabsf(area[0]-area[1])>.001f*box)return false;
+    for(unsigned i=0;i<b->count;i++)for(unsigned j=0;j<3;j++){
+        Point a=corner(cap[i],j),c=corner(cap[i],(j+1)%3);
+        unsigned matches=0;
+        for(unsigned k=0;k<b->count;k++)for(unsigned l=0;l<3;l++){
+            Point p=corner(cap[k],l),q=corner(cap[k],(l+1)%3);
+            if((same_xz(a,p) && same_xz(c,q)) || (same_xz(a,q) && same_xz(c,p)))matches++;
+        }
+        if(matches&1)return false;
+    }
+    return true;
+}
 
 void campaign_bounds_close(void) {
     free(boxes);free(faces);boxes=NULL;faces=NULL;
+    memset(contact_shape,UNCHECKED,sizeof contact_shape);
     memset(by_prop,0,sizeof by_prop);memset(room_begin,0,sizeof room_begin);
 }
 bool campaign_bounds_open(const char *stage) {
@@ -60,10 +110,40 @@ bool campaign_bounds_overlap(unsigned prop,Point p,float radius) {
     return prop<CAMPAIGN_PROPS && by_prop[prop] && !campaign_props[prop].hidden && campaign_props[prop].solid &&
         local_point(prop,p,&p) && contains(by_prop[prop],p,radius);
 }
+static bool upright_rigid(const float *m){
+    return fabsf(m[1])+fabsf(m[3])+fabsf(m[5])+fabsf(m[7])<.001f &&
+        fabsf(fabsf(m[4])-1)<.001f && fabsf(m[0]*m[0]+m[2]*m[2]-1)<.001f &&
+        fabsf(m[6]*m[6]+m[8]*m[8]-1)<.001f && fabsf(m[0]*m[6]+m[2]*m[8])<.001f;
+}
+static bool footprint_contact(const Bounds *box,Point p,Point q,float radius){
+    float dy=fmaxf(0,fmaxf(box->lo.y-fmaxf(p.y,q.y),fminf(p.y,q.y)-box->hi.y));
+    float reach2=radius*radius-dy*dy;
+    if(reach2<0)return false;
+    for(unsigned i=box->first;i<box->first+box->count;i++){
+        Face f=faces[i];
+        float area=cross_xz(f.a,f.b,f.c);
+        if(fabsf(area)<.000001f)continue;
+        bool inside=true;
+        for(unsigned j=0;j<3;j++){
+            Point a=corner(f,j),b=corner(f,(j+1)%3);
+            if(cross_xz(a,b,p)*area<0)inside=false;
+            float x=p.x-a.x,z=p.z-a.z,dx=b.x-a.x,dz=b.z-a.z;
+            float t=fminf(1,fmaxf(0,(x*dx+z*dz)/(dx*dx+dz*dz)));
+            x-=t*dx;z-=t*dz;
+            if(x*x+z*z<=reach2)return true;
+        }
+        if(inside)return true;
+    }
+    return false;
+}
 bool campaign_bounds_character(unsigned prop,Point center,float height){
+    center.y-=.9f;
+    return campaign_bounds_capsule(prop,center,height,.22f);
+}
+bool campaign_bounds_capsule(unsigned prop,Point feet,float height,float radius){
     if(prop>=CAMPAIGN_PROPS || !by_prop[prop] || campaign_props[prop].hidden || !campaign_props[prop].solid)return false;
-    const float radius=.22f;
-    Point a=center,b=center;a.y+=radius-.9f;b.y+=height-radius-.9f;
+    Point a=feet,b=feet;
+    a.y+=fminf(radius,height*.5f);b.y+=fmaxf(height-radius,height*.5f);
     if(!local_point(prop,a,&a) || !local_point(prop,b,&b))return false;
     const Bounds *box=by_prop[prop];float near=0,far=1;
     float start[]={a.x,a.y,a.z},delta[]={b.x-a.x,b.y-a.y,b.z-a.z};
@@ -79,6 +159,11 @@ bool campaign_bounds_character(unsigned prop,Point center,float height){
         if(first>last){float t=first;first=last;last=t;}
         near=fmaxf(near,first);far=fminf(far,last);if(near>far)return false;
     }
+    // Classify only touched sensors, once per level. A tilted or scaled object
+    // no longer has a vertical capsule of the same radius in its local frame.
+    if(contact_shape[prop]==UNCHECKED)contact_shape[prop]=has_footprint(box)?FOOTPRINT:BOX_ONLY;
+    if(contact_shape[prop]==FOOTPRINT && (!campaign_props[prop].moved || upright_rigid(campaign_props[prop].matrix)))
+        return footprint_contact(box,a,b,contact);
     return true;
 }
 PlatformContact campaign_platform_contact(int prop,Point feet) {

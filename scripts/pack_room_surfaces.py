@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 from PIL import Image
-from campaign_materials import material_rules
+from campaign_materials import material_rules, static_triangles
 from campaign_source import levels, level_archive
 from pack_native import member
 from max_payne_sdk.max_ldb import MaxLDBReader
@@ -53,14 +53,11 @@ def bake(job):
         p.write_bytes(member(level_archive(arcs,stage),'data/database/levels/'+stage['directory']+'/'+stage['level']))
         scene=MaxLDBReader(p).parse()
     static={m.static_mesh_id:m for m in scene.static_meshes.static_meshes}
-    mats={k:{p.id:p.material.category_name.lower() for p in m.polygons.polygons} for k,m in static.items()}
     rules=material_rules(arcs)
     codes={name:(rule.channels<<4) | (SURFACES.index(name) if name in SURFACES else 0) for name,rule in rules.items()}
     floors=defaultdict(bytearray)
-    for p in scene.bsp.polygons.polygons:
-        mat=mats.get(p.static_mesh_id,{}).get(p.polygon_id,'default')
-        points=[position(v)for v in scene.bsp.vertices.vertices[p.vertex_idx:p.vertex_idx+p.num_vertices]]
-        floors[p.static_mesh_id].extend(bytes([codes[mat]])*len(triangulate(points)))
+    for mid,_,_,_,_,category in static_triangles(scene):
+        floors[mid].append(codes[category])
     data=[];probes=[]
     props=scene.dynamic_meshes.dynamic_meshes
     with dest.with_suffix('.mpc').open('rb') as f:

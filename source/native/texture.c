@@ -31,8 +31,9 @@ static bool read_texture(FILE *file,C3D_Tex *tex,unsigned limit,bool require_lim
         bool optional=clothing && (h.width>128 || h.height>128) && h.max_level;
         bool fits=h.width<=limit && h.height<=limit;
         if(!h.max_level && !fits && require_limit)return false;
-        if((fits || !h.max_level) &&
-           (!optional || C3D_TexCalcTotalSize(top,h.max_level)+3u*1024*1024<=linearSpaceFree())){
+        size_t required=C3D_TexCalcTotalSize(top,h.max_level)+3u*1024*1024;
+        if(optional && fits)pose_bank_reserve_texture(linearSpaceFree(),required);
+        if((fits || !h.max_level) && (!optional || required<=linearSpaceFree())){
             C3D_TexInitParams params={.width=h.width,.height=h.height,.format=h.format,
                                       .maxLevel=h.max_level,.type=GPU_TEX_2D};
             if(C3D_TexInitWithParams(tex,NULL,params))break;

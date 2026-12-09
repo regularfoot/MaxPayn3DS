@@ -1,4 +1,5 @@
 #include "render.h"
+#include "world_depth.h"
 #include "async_log.h"
 #include "campaign_world.h"
 #include "campaign.h"
@@ -44,6 +45,7 @@ static bool initialized, program_ready;
 static int projection_location;
 static C3D_Mtx projection,monoscopic_projection;
 static float near_clip,far_clip;
+static bool skyline;
 static C3D_AttrInfo world_attr,actor_attr,skin_attr,effect_attr;
 static C3D_BufInfo world_binding,clear_binding;
 static void *clear_vertices;
@@ -192,7 +194,7 @@ static void gpu_event(void *data) {
 }
 
 static bool renderer_open(RoomId first,const char *stage,Player *player,bool young) {
-    bool skyline=stage && !strcmp(stage,"startup_level");
+    skyline=stage && !strcmp(stage,"startup_level");
     near_clip=skyline?.32f:.08f;far_clip=skyline?2400.f:135.f;
     bool enhanced=false;
     APT_CheckNew3DS(&enhanced);old_model=!enhanced;
@@ -342,27 +344,34 @@ static void draw_neighbours(const C3D_Mtx *combined,const Mission *mission) {
     C3D_StencilTest(false,GPU_ALWAYS,0,0xff,0xff);
 }
 
-static void campaign_fog(float projection_near,uint32_t color) {
-    static C3D_FogLut lut;
+WorldDepth world_depth;
+static void fog_table(C3D_FogLut *lut,float n,float f,float start,float end,bool linear){
+    float curve[256],last=0;
+    for(unsigned i=0;i<=128;i++){
+        float clear=fog_clear(fog_distance(i/128.f,n,f,linear),start,end);
+        if(i<128)curve[i]=clear;
+        if(i)curve[127+i]=clear-last;
+        last=clear;
+    }
+    FogLut_FromArray(lut,curve);
+}
+static C3D_FogLut *campaign_fog(float projection_near) {
+    static C3D_FogLut sky,linear;
     static float previous_near=-INFINITY,previous_far=-INFINITY,previous_near_clip=0,previous_far_clip=0;
-    if(!presentation.fog){C3D_FogGasMode(GPU_NO_FOG,GPU_PLAIN_DENSITY,false);return;}
+    world_depth=(WorldDepth){projection_near,far_clip,NULL};
+    if(!presentation.fog)return NULL;
     float near=presentation_value(presentation.fog_near),far=presentation_value(presentation.fog_far);
+    // Preserve the complete opening skyline projection verified on hardware.
+    if(!skyline && fog_use_linear(projection_near,far_clip,near,far))world_depth.linear_fog=&linear;
     if(near!=previous_near || far!=previous_far || previous_near_clip!=projection_near || previous_far_clip!=far_clip) {
-        float curve[256],last=0;
-        for(unsigned i=0;i<=128;i++) {
-            float z=FogLut_CalcZ(i/128.f,projection_near,far_clip);
-            float clear=fminf(1,fmaxf(0,(far-z)/fmaxf(.001f,far-near)));
-            if(i<128)curve[i]=clear;
-            if(i)curve[127+i]=clear-last;
-            last=clear;
-        }
-        FogLut_FromArray(&lut,curve);previous_near=near;previous_far=far;
+        fog_table(&sky,projection_near,far_clip,near,far,false);
+        fog_table(&linear,projection_near,far_clip,near,far,true);
+        previous_near=near;previous_far=far;
         previous_near_clip=projection_near;previous_far_clip=far_clip;
     }
-    C3D_FogGasMode(GPU_FOG,GPU_PLAIN_DENSITY,false);
-    C3D_FogColor(color);C3D_FogLutBind(&lut);
+    return &sky;
 }
-static void clear_eye(C3D_RenderTarget *screen,u32 color) {
+static void clear_eye(C3D_RenderTarget *screen,u32 color,bool linear) {
     // Clear in the drawing command list so color, depth and stencil are ready
     // before the first draw for this eye, with no separate GX memory fill.
     C3D_FrameDrawOn(screen);
@@ -373,7 +382,7 @@ static void clear_eye(C3D_RenderTarget *screen,u32 color) {
     C3D_SetBufInfo(&clear_binding);
     C3D_FixedAttribSet(2,0,0,0,1);
     C3D_FogGasMode(GPU_NO_FOG,GPU_PLAIN_DENSITY,false);
-    C3D_DepthMap(true,-1,0);
+    C3D_DepthMap(true,-1,linear?1:0);
     C3D_AlphaBlend(GPU_BLEND_ADD,GPU_BLEND_ADD,GPU_ONE,GPU_ZERO,GPU_ONE,GPU_ZERO);
     C3D_AlphaTest(false,GPU_ALWAYS,0);
     C3D_DepthTest(true,GPU_ALWAYS,GPU_WRITE_ALL);
@@ -394,10 +403,15 @@ static void clear_eye(C3D_RenderTarget *screen,u32 color) {
 
 static void draw_eye(C3D_RenderTarget *screen,const C3D_Mtx *projection_eye,const C3D_Mtx *view,float clip,
                      const Player *p,const Animation *anim,const Mission *mission,const Enemy *cast,bool unarmed,unsigned visible,const Effects *fx) {
-    clear_eye(screen,0xff181818);
+    world_depth=(WorldDepth){0};
+    C3D_FogLut *sky_fog=mission?NULL:campaign_fog(clip);
+    clear_eye(screen,0xff181818,world_depth.linear_fog!=NULL);
     if(!mission){
         uint32_t fog_color=__builtin_bswap32(presentation_fog())>>8;
-        campaign_fog(clip,fog_color);
+        if(sky_fog){
+            C3D_FogGasMode(GPU_FOG,GPU_PLAIN_DENSITY,false);
+            C3D_FogColor(fog_color);C3D_FogLutBind(sky_fog);
+        }
         alpha_begin(projection_location,&world_attr,&actor_attr,&skin_attr,&world_env,presentation.fog,fog_color);
     }
     C3D_SetAttrInfo(&world_attr);
@@ -467,7 +481,7 @@ static void draw_eye(C3D_RenderTarget *screen,const C3D_Mtx *projection_eye,cons
             C3D_TexEnvSrc(env,C3D_RGB,GPU_TEXTURE0,GPU_CONSTANT,GPU_PRIMARY_COLOR);
             if(!mission){
                 C3D_CullFace(GPU_CULL_NONE);
-                C3D_DepthTest(true,GPU_GEQUAL,GPU_WRITE_ALL);
+                C3D_DepthTest(true,world_compare(),GPU_WRITE_ALL);
                 C3D_AlphaTest(false,GPU_ALWAYS,0);
                 campaign_draw_weapon(i,pose,projection_location,&model_view);
                 C3D_AlphaTest(true,GPU_GREATER,63);
@@ -538,16 +552,18 @@ static float cinematic_near_clip(void){
 static void render_frame(const Player *p,const Animation *anim,const Camera *camera,const Effects *fx,const Mission *mission,
                          const Enemy *cast,unsigned count,bool unarmed,unsigned zoom) {
     u64 section=svcGetSystemTick();draw_timing=(RoomDrawTiming){0};
-    async_log_watch("gpu-vblank");
-    gspWaitForVBlank0();
+    // Drain the previous GPU queue before touching shared vertices. The CPU
+    // can now prepare the offscreen frame while the LCD finishes its scan.
     async_log_watch("gpu-queue");
     if (!C3D_FrameBegin(0)){async_log_watch(NULL);return;}
     draw_timing.wait=svcGetSystemTick()-section;section=svcGetSystemTick();
     async_log_watch("skin-and-poses");
     // 24-bit scanout preserves the filtered lighting; 565 rounded the final
     // lit image back to 32 red/blue levels even with an RGBA8 render target.
-    gfxSetScreenFormat(GFX_TOP,GSP_BGR8_OES);
     float slider=osGet3DSliderState();
+    if((gfxGetScreenFormat(GFX_TOP)!=GSP_BGR8_OES || gfxIs3D()!=(slider>0)) && gspIsPresentPending(GFX_TOP))
+        gspWaitForVBlank0();
+    gfxSetScreenFormat(GFX_TOP,GSP_BGR8_OES);
     if (slider>0 && !right_target && !stereo_failed) {
         right_target=C3D_RenderTargetCreate(240,400,GPU_RB_RGBA8,GPU_RB_DEPTH24_STENCIL8);
         if(!right_target && pose_bank_trim_cache())right_target=C3D_RenderTargetCreate(240,400,GPU_RB_RGBA8,GPU_RB_DEPTH24_STENCIL8);
@@ -608,6 +624,15 @@ static void render_frame(const Player *p,const Animation *anim,const Camera *cam
     } else draw_eye(target,&projection,&view,clip,p,anim,mission,cast,unarmed,visible,fx);
     draw_timing.commands=svcGetSystemTick()-section;section=svcGetSystemTick();
     async_log_gpu_frame(mission?(unsigned)mission->room:campaign_room_id(),first_eye_words+gpuCmdBufOffset,stereo_active?2:1);
+    // Citro3D schedules the display transfers at FrameEnd, after both eyes.
+    // Wait only if the previous swap is still pending or this refresh already
+    // has a submission. A slow frame must not discard another whole refresh.
+    async_log_watch("gpu-vblank");
+    static u32 last_refresh;
+    if(C3D_FrameCounter(0)==last_refresh || gspIsPresentPending(GFX_TOP))
+        gspWaitForVBlank0();
+    last_refresh=C3D_FrameCounter(0);
+    u64 ready=svcGetSystemTick();draw_timing.wait+=ready-section;section=ready;
     async_log_watch("gpu-submit");
     C3D_FrameEnd(GX_CMDLIST_FLUSH);
     draw_timing.finish=svcGetSystemTick()-section;
@@ -642,7 +667,7 @@ void room_animation_gallery(void){
         float slider=osGet3DSliderState();bool stereo=slider>0 && right_target;gfxSet3D(stereo);
         for(unsigned eye=0;eye<=(unsigned)stereo;eye++){
             C3D_RenderTarget *out=eye?right_target:target;
-            clear_eye(out,0xff302b28);
+            world_depth=(WorldDepth){0};clear_eye(out,0xff302b28,false);
             C3D_Mtx lens,m;Mtx_PerspStereoTilt(&lens,C3D_AngleFromDegrees(48),400.f/240.f,.08f,25.f,stereo?(eye?1:-1)*.045f*slider:0,2.9f,true);
             Mtx_Multiply(&m,&lens,&view);C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,projection_location,&m);C3D_SetAttrInfo(&skin_attr);
             C3D_TexEnv *skin_env=C3D_GetTexEnv(0);

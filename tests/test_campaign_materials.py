@@ -14,7 +14,7 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
-from campaign_materials import material_rules, volumetric_material, volumetric_mesh
+from campaign_materials import material_rules, static_category, volumetric_material, volumetric_mesh
 from campaign_source import levels, level_archive
 from max_payne_sdk.max_ldb import MaxLDBReader
 from native_texture import TEXEL_BYTES, texture, RGBA4, RGBA8
@@ -107,8 +107,10 @@ def verify(job):
             points=struct.unpack_from('<I',geometry,at+8)[0];at+=72+points*12
         expected=Counter();actual=Counter();channels={}
         static=meshes[r.static_meshes[0]]
-        by_id={p.id:p.material for p in static.polygons.polygons}
-        channels[-1]=b''.join(bytes([rules[by_id[p.polygon_id].category_name.lower()].channels if p.polygon_id in by_id else rules['default'].channels])*
+        by_id={p.id:static_category(p) for p in static.polygons.polygons}
+        represented={p.polygon_id for p in bsp.get(static.static_mesh_id,[])}
+        restored=bytearray()
+        channels[-1]=b''.join(bytes([rules[by_id.get(p.polygon_id,'default')].channels])*
                              len(triangulate([xyz(v) for v in level.bsp.vertices.vertices[p.vertex_idx:p.vertex_idx+p.num_vertices]]))
                              for p in bsp.get(static.static_mesh_id,[]))
         special=set()
@@ -119,13 +121,22 @@ def verify(job):
                 special.add(owner);continue
             solid_channels=bytearray()
             for poly in mesh.polygons.polygons:
-                mat=poly.material;rule=rules[mat.category_name.lower()]
+                mat=poly.material;category=by_id[poly.id] if owner<0 else mat.category_name.lower()
+                rule=rules[category]
                 coords=mesh.texture_vertices.texture_vertices[poly.texture_vertex_idx:poly.texture_vertex_idx+poly.num_vertices]
                 pts=np.asarray([xyz(mesh.vertices.vertices[c.vertex_idx]) for c in coords]).reshape(-1,3)
                 if owner>=0:
                     matrix=np.asarray(mesh.properties.object_to_room_transform)
                     pts=pts@matrix[:3]+matrix[3]
                 indices=triangulate(pts);tris=len(indices)
+                # Compare the new support to the original surface itself,
+                # including its exact outline. A rectangular bridge could
+                # pass a triangle-count check while filling real gaps.
+                if owner<0 and category!=mat.category_name.lower() and poly.id not in represented:
+                    assert rule.channels & 1 and rule.depth_write and poly.normal[1]>.99
+                    for a,b,c in indices:
+                        restored.extend(struct.pack('<10f',*pts[a],*pts[b],*pts[c],poly.normal[1]))
+                    channels[-1]+=bytes([rule.channels])*tris
                 if solid and tris:
                     triangles=pts[indices]
                     valid=np.linalg.norm(np.cross(triangles[:,1]-triangles[:,0],triangles[:,2]-triangles[:,0]),axis=1)>1e-7
@@ -134,12 +145,16 @@ def verify(job):
                 digest,alpha,opaque=diffuse(mat);material=mat.material_name.lower()
                 mode=2 if light_volume or volumetric_material(material) else int((alpha or not rule.depth_write) and rule.blend)
                 flag=(1 if mode==1 and rule.depth_write and (opaque or rule.channels) else 2 if alpha and mode==0 and rule.alpha_reference==127 else 0)
-                decal=mat.category_name.lower()=='graffiti'
+                decal=category=='graffiti'
                 expected[owner,digest,mode,flag,decal]+=tris*3
                 if 'siren02' in material:expected[owner,digest,3,flag,decal]+=tris*3
                 totals['visible_polygons']+=1
                 if alpha:totals['alpha_polygons']+=1
             if solid:channels[owner]=bytes(solid_channels)
+        if name=='p3_l1-3' and r.name.casefold()=='::redmaze':
+            assert len(restored)==84*40,'Missing nightmare trail corners'
+        if name=='p2_l0-1':
+            assert not restored,'First nightmare already has collision on its turns'
         for _ in range(batches):
             base,lm,owner,n=struct.unpack_from('<HHiI',geometry,at);at+=12
             if owner in special:
@@ -152,6 +167,8 @@ def verify(job):
         saved=0
         for _ in range(solids):
             owner,n=struct.unpack_from('<iI',geometry,at);at+=8+40*n
+            if owner<0 and restored:
+                assert geometry[at-len(restored):at]==restored,(name,r.id,'trail surface')
             source=channels.pop(owner);observed=bytes(v>>4 for v in packed[saved:saved+n])
             assert observed==source,(name,r.id,owner,'projectile channels');saved+=n
             totals['small_pass_big_block']+=sum(not v&2 and bool(v&4) for v in source)

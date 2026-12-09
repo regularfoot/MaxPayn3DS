@@ -5,7 +5,7 @@ import struct
 
 FIELDS = ('MaximumHealth','WoundedHealth','VisualPerceivingRadius','GeneralPerceivingRadius',
           'ActivationReactionTime','ShootingCone','TurnLeftRightSpeed','AimingSpeedCone',
-          'AimingSpeed','ShootingFrequencyMultiplier')
+          'AimingSpeed','ShootingFrequencyMultiplier','AimUpDownSpeed')
 
 def clean(text):
     return re.sub(r'//[^\r\n]*|/\*.*?\*/','',text,flags=re.S)
@@ -21,7 +21,7 @@ def number(expr, names):
 def skin_row(source,names):
     fields=dict(re.findall(r'\b(\w+)\s*=\s*([^;{}]+);',clean(source)))
     values=[number(fields[k],names) for k in FIELDS]
-    return struct.pack('<9f',values[1]/max(1,values[0]),*values[2:])
+    return struct.pack('<10f',values[1]/max(1,values[0]),*values[2:])
 
 
 def movements(text,names):
@@ -46,6 +46,6 @@ def write_rules(folder,actions,characters,weapons):
                 seen.add(name);name=moves.get(name,0.)
             if isinstance(name,str):raise ValueError(f'Cyclic animation alias {name}')
             travel.append(name)
-    data=struct.pack('<4sII',b'SKN2',len(rows),len(actions))+b''.join(rows)+struct.pack('<%df'%len(travel),*travel)
+    data=struct.pack('<4sII',b'SKN3',len(rows),len(actions))+b''.join(rows)+struct.pack('<%df'%len(travel),*travel)
     data+=struct.pack('<I',len(weapons))+b''.join(weapons)
     dest=folder/'skin_rules.bin';tmp=dest.with_suffix('.partial');tmp.write_bytes(data);tmp.replace(dest)

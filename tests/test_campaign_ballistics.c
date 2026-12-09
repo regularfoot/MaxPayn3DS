@@ -11,6 +11,21 @@
 #include <string.h>
 
 Director director;
+CampaignProp campaign_props[CAMPAIGN_PROPS];
+static bool supported;
+static Point platform_shift;
+PlatformContact campaign_actor_support(unsigned room,Point feet){
+    (void)room;
+    return (PlatformContact){.prop=supported?7:-1,.previous=feet,
+        .local={feet.x-platform_shift.x,feet.y-platform_shift.y,feet.z-platform_shift.z}};
+}
+void campaign_ride(PlatformContact c,Point *feet){
+    assert(c.prop==7);
+    *feet=(Point){c.local.x+platform_shift.x,c.local.y+platform_shift.y,c.local.z+platform_shift.z};
+}
+bool campaign_actor_exit(unsigned room,Point from,Point to,CampaignExit *out){
+    (void)room;(void)from;(void)to;(void)out;return false;
+}
 static EntityDef defs[3];
 static EntityState states[3];
 static bool crouched[3];
@@ -51,8 +66,9 @@ void particles_blood(unsigned actor,unsigned room,Point impact,Point direction){
     blood_hits++;
 }
 static int bullet_prop;
-static bool drop_table;
-unsigned campaign_room_id(void){return 0;}
+static bool drop_table,burst_only;
+static unsigned camera_room;
+unsigned campaign_room_id(void){return camera_room;}
 unsigned campaign_exit_count(void){return 1;}
 const CampaignExit *campaign_exit(unsigned id){return id?NULL:&door;}
 Point campaign_transform(const CampaignExit *e,Point p,bool dir){
@@ -99,6 +115,9 @@ bool campaign_ray_wall(unsigned room,Point from,Point direction,float limit,Hit 
     *hit=(Hit){{wall_x,from.y+d*direction.y,from.z+d*direction.z},{-1,0,0},d,0};
     *prop=17;return true;
 }
+bool campaign_floor_trace(unsigned room,Point from,float length,Hit *hit,int *prop){
+    return campaign_ray_wall(room,from,(Point){0,-1,0},length,hit,prop);
+}
 FILE *campaign_file(const char *name){
     if(!strcmp(name,"combatants.bin")){
         if(!retail_bank)return NULL;
@@ -110,10 +129,12 @@ FILE *campaign_file(const char *name){
     assert(!strcmp(name,"projectiles.bin"));
     if(retail_bank)return fopen(retail_bank,"rb");
     FILE *f=tmpfile();assert(f);
-    uint32_t header[2]={1,0};fwrite("MPB1",4,1,f);fwrite(header,sizeof header,1,f);
+    uint32_t header[2]={1,burst_only};fwrite("MPB1",4,1,f);fwrite(header,sizeof header,1,f);
     char id[48]="test",drop[32]={0};float values[]={15,0,0,20};uint16_t flags[4]={0};
-    if(drop_table)strcpy(drop,"ingram");
+    if(drop_table){strcpy(drop,"ingram");values[1]=1;values[3]=0;}
+    if(burst_only){values[3]=0;flags[1]=flags[2]=1;}
     fwrite(id,sizeof id,1,f);fwrite(drop,sizeof drop,1,f);fwrite(values,sizeof values,1,f);fwrite(flags,sizeof flags,1,f);
+    if(burst_only){float burst[]={0,.05f,.1f,5,0};fwrite(burst,sizeof burst,1,f);}
     if(drop_table){
         uint32_t count=1,type=0;
         DropGrant grants[2]={{.weapons={"ingram"},.ammo="ingram",.amount=10},
@@ -127,6 +148,7 @@ void director_pose(unsigned id,Point *p,Point *forward,Point *up){
     (void)forward;(void)up;*p=states[id].position;
 }
 void director_hit(unsigned id,float damage){states[id].hp-=damage;states[id].dead=states[id].hp<=0;}
+void director_log_player_death(unsigned owner,const char *cause){(void)owner;(void)cause;}
 static bool glass_wall;
 static unsigned glass_hits;
 bool campaign_ray_projectile(unsigned room,Point start,Point dir,float limit,bool large,Hit *hit,int *prop){
@@ -146,8 +168,24 @@ void campaign_pierced_props(unsigned room,Point start,Point dir,float limit,uint
 void director_bullet(Point start,Point end,unsigned room,int prop,float damage,unsigned owner){
     (void)start;(void)end;(void)damage;(void)owner;bullet_room=room;bullet_prop=prop;
 }
+static unsigned segments,last_owner,last_room;
+static Point segment_start,segment_end;
+static bool continued;
+void director_trajectory(Point start,Point end,unsigned room,unsigned owner,bool continuing){
+    segments++;last_owner=owner;last_room=room;
+    segment_start=start;segment_end=end;continued=continuing;
+}
+void director_pierce_prop(unsigned prop,unsigned owner,float damage){
+    (void)owner;(void)damage;bullet_prop=(int)prop;
+}
+// This isolated harness replaces the director and changes actor models between runs.
+#include "../source/native/combatants.h"
+static bool open_fixture(void){
+    free_combatants();
+    return read_combatants() && combat_open();
+}
 static void retail_pickup(const char *type,const char *air_mesh,const char *item,Effects *fx){
-    assert(combat_open());ground=true;wall_x=.65f;director.exits[0]=true;
+    assert(open_fixture());ground=true;wall_x=.65f;director.exits[0]=true;
     states[1]=(EntityState){.enabled=true,.room=1,.hp=100,.position={.40f,0,0}};
     combat_launch(type,0,0,(Point){0,1.3f,.98f},(Point){0,0,1});
     Projectile *p=campaign_projectiles;bool pickup=false;
@@ -188,7 +226,7 @@ int main(int argc,char **argv){
     states[1]=(EntityState){.enabled=true,.room=1,.hp=100,.position={3,0,0}};
     Camera camera={.eye={0,1.3f,0},.forward={0,0,1},.right={1,0,0},.up={0,1,0}};
     Effects fx={0};Point muzzle={0,1.3f,.3f};director.exits[0]=director.ai_exits[0]=true;
-    assert(combat_open());
+    assert(open_fixture());
     combat_hitscan(0,0,&camera,camera.eye,muzzle,1,10,100,0,&fx);
     assert(blood_hits==1 && states[1].hp==90 && bullet_room==1 && bullet_prop==-1);
     assert(!fx.next && fx.flash_room==0);
@@ -210,7 +248,9 @@ int main(int argc,char **argv){
     assert(states[1].hp==90 && bullet_room==0);
     assert(fx.next==1);
     assert(combat_launch("test",0,0,muzzle,camera.forward));
+    segments=0;
     combat_tick(.10f,&fx);
+    assert(segments==1 && last_room==0 && !continued && fabsf(segment_end.z-1)<.0001f);
     assert(!campaign_projectiles[0].active && campaign_projectiles[0].room==0);
     assert(campaign_projectiles[0].position.z<1.f);
     director.exits[0]=true;Point remote_eye={3,1.3f,0},forward;
@@ -218,6 +258,17 @@ int main(int argc,char **argv){
     director.ai_exits[0]=false;assert(!combat_sight(1,remote_eye,0,camera.eye,10,true,&forward));
     assert(combat_sight(1,remote_eye,0,camera.eye,10,false,&forward));
     wall_x=1;assert(!combat_sight(1,remote_eye,0,camera.eye,10,false,&forward));wall_x=0;
+    // The camera is in a third room during the manor door scene.
+    camera_room=2;
+    assert(combat_sight(0,camera.eye,1,remote_eye,10,false,&forward) && forward.z>.99f);
+    assert(!combat_sight(0,camera.eye,1,remote_eye,10,true,&forward));
+    assert(combat_sight(1,(Point){.5f,1.3f,0},1,remote_eye,10,false,&forward));
+    wall_x=1;
+    assert(!combat_sight(0,camera.eye,1,remote_eye,10,false,&forward));
+    assert(!combat_sight(1,(Point){.5f,1.3f,0},1,remote_eye,10,false,&forward));
+    wall_x=0;director.exits[0]=false;
+    assert(!combat_sight(0,camera.eye,1,remote_eye,10,false,&forward));
+    director.exits[0]=true;camera_room=0;
     Player player={0};states[1].hostile=true;
     float focus=0;
     assert(combat_aim_target(&player,DIRECTOR_NONE,.3f,&forward,&focus)==1 && forward.z>.99f);
@@ -254,18 +305,56 @@ int main(int argc,char **argv){
     combat_hitscan(0,0,&high,high.eye,barrel,1,1,100,0,&fx);
     assert(states[1].hp==85);
     crouched[1]=false;states[1].hp=90;
-    combat_launch("test",0,0,muzzle,camera.forward);combat_tick(.1f,&fx);
+    combat_launch("test",0,0,muzzle,camera.forward);
+    combat_settle_drops(.2f);
+    assert(campaign_projectiles[0].age==0 && campaign_projectiles[0].room==0 && states[1].hp==90);
+    segments=0;
+    combat_tick(.1f,&fx);
     assert(campaign_projectiles[0].active && campaign_projectiles[0].room==1 && campaign_projectiles[0].velocity.x>14);
+    assert(segments==2 && last_room==1 && !continued && fabsf(segment_end.x-.8f)<.001f);
     combat_tick(.2f,&fx);assert(!campaign_projectiles[0].active && states[1].hp==70);
-    drop_table=true;assert(combat_open());
+    assert(segments==3 && continued && segment_end.x<states[1].position.x);
+    // A moving burst can activate a volume without any direct impact damage.
+    // The rotated doorway starts a new segment. The solid clips the last one.
+    burst_only=true;assert(open_fixture());wall_x=.65f;segments=0;bullet_prop=-1;
+    assert(combat_launch("test",1,0,muzzle,camera.forward));
+    combat_tick(.02f,&fx);
+    assert(segments==1 && last_owner==1 && last_room==0 && !continued && fabsf(segment_end.z-.6f)<.001f);
+    combat_tick(.04f,&fx);
+    assert(segments==3 && last_room==1 && !continued && segment_start.x<.01f && fabsf(segment_end.x-.2f)<.001f);
+    combat_tick(.10f,&fx);
+    assert(segments==4 && continued && last_room==1 && segment_end.x==wall_x && bullet_prop==-1);
+    burst_only=false;wall_x=0;
+    drop_table=true;assert(open_fixture());
+    segments=0;assert(combat_launch("test",0,0,muzzle,camera.forward));
+    combat_tick(.1f,&fx);assert(!segments);
     Projectile drop={.active=true,.dropped=true,.room=1};
     bool pickup=false;
     const char *mesh=combat_mesh(&drop,&pickup);
     assert(mesh && !strcmp(mesh,"ingram") && pickup);
     const DropGrant *first=combat_drop_grant(&drop,true),*repeat=combat_drop_grant(&drop,false);
     assert(first && !strcmp(first->weapons[0],"ingram") && first->amount==10);
+    // Settling must not detach a pickup from a moving floor, including after
+    // a stop. Removing that floor resumes flight rather than freezing it.
+    campaign_projectiles[0]=(Projectile){.active=true,.resting=true,.dropped=true,.age=100,.position={0,.03f,0}};
+    campaign_props[7]=(CampaignProp){.solid=true};supported=true;
+    combat_capture_supports();platform_shift=(Point){3,1,-2};combat_ride_supports(.5f);
+    assert(campaign_projectiles[0].position.x==3 && campaign_projectiles[0].position.y==1.03f && campaign_projectiles[0].position.z==-2);
+    assert(campaign_projectiles[0].active && campaign_projectiles[0].dropped);
+    combat_capture_supports();combat_ride_supports(.5f);
+    combat_capture_supports();campaign_props[7].hidden=true;combat_ride_supports(.5f);
+    assert(campaign_projectiles[0].active && !campaign_projectiles[0].resting && !campaign_projectiles[0].dropped && campaign_projectiles[0].age==0);
+    assert(campaign_projectiles[0].velocity.x==0 && campaign_projectiles[0].velocity.y==0);
+    supported=false;platform_shift=(Point){0};
+    // During the death camera an item released by a vanished platform keeps
+    // falling and settles on the real lower surface while combat stays paused.
+    ground=true;
+    for(unsigned i=0;i<180;i++)combat_settle_drops(1.f/60);
+    assert(campaign_projectiles[0].active && campaign_projectiles[0].resting && campaign_projectiles[0].dropped);
+    assert(fabsf(campaign_projectiles[0].position.y-.03f)<.0001f);
+    ground=false;
     assert(repeat && !strcmp(repeat->weapons[0],"ingramdual") && repeat->amount==20);
-    drop_table=false;assert(combat_open() && !combat_drop_grant(&drop,true));
+    drop_table=false;assert(open_fixture() && !combat_drop_grant(&drop,true));
     // A five-second jet must keep emitting well after the RPS 0.1-second
     // system step. Integration stays identical on Old/New frame rates.
     {
@@ -294,7 +383,7 @@ int main(int argc,char **argv){
             }
             assert(emitted==10);
         }
-        retail_bank=argv[1];assert(combat_open());
+        retail_bank=argv[1];assert(open_fixture());
         unsigned decals=0;
         for(unsigned i=0;i<PROJECTILE_LIMIT;i++){
             const char *type=i&1?"decal_random_bullet":"debris_wood_crate";
@@ -304,7 +393,7 @@ int main(int argc,char **argv){
         assert(combat_launch("damage_mine",0,0,muzzle,camera.forward));
         assert(combat_launch("grenade",0,0,muzzle,camera.forward));
         assert(combat_launch("enemy_berettadual",0,0,muzzle,camera.forward));
-        assert(combat_valid() && combat_open());
+        assert(combat_valid() && open_fixture());
         states[1]=(EntityState){.enabled=true,.room=1,.hp=100,.position={1,0,0}};
         wall_x=2;ground=true;fx=(Effects){0};unsigned before=blood_hits;
         combat_hitscan(0,0,&camera,camera.eye,muzzle,1,5,100,"bullet_beretta",&fx);
@@ -323,14 +412,14 @@ int main(int argc,char **argv){
         scene_age(&fx,30);
         assert(fx.marks[SURFACE_MARKS].life>0 && fx.marks[SURFACE_MARKS].decal && fx.marks[0].life==0);
         ground=false;
-        assert(combat_open());wall_x=0;
+        assert(open_fixture());wall_x=0;
         combat_launch("grenade",0,0,muzzle,camera.forward);
         assert(!explosions);
         for(unsigned i=0;i<150 && !explosions;i++)combat_tick(1.f/60,&fx);
         assert(explosions==1);
         assert(fx.flash==0); // Authored particles own explosion and muzzle art.
         for(unsigned melee=0;melee<2;melee++){
-            assert(combat_open());
+            assert(open_fixture());
             // Retail neck/head frame: local -Y points ahead, rather than down
             // the world's Y axis. A miss must not project a puff onto the floor.
             const Point axes[]={{1,0,0},{0,0,-1},{0,1,0}};
@@ -344,7 +433,7 @@ int main(int argc,char **argv){
         // Authored extinguisher nozzles are rolled and pitched. Local X
         // must follow their actual right axis, not a world-up reconstruction
         // that sprays backwards into the mounting wall and leaves foam there.
-        assert(combat_open());
+        assert(open_fixture());
         const Point fronts[]={{-1,0,0},{0,0,1}};
         const Point ups[]={{0,-.9396926f,-.3420201f},{-.3420201f,-.9396926f,0}};
         const Point rights[]={{0,.3420201f,-.9396926f},{-.9396926f,.3420201f,0}};
@@ -361,7 +450,7 @@ int main(int argc,char **argv){
         // 9.81 makes foam and glass land too far from the broken source.
         for(unsigned scale=0;scale<2;scale++){
             level_gravity=scale?10:20;
-            assert(combat_open());ground=false;wall_x=0;
+            assert(open_fixture());ground=false;wall_x=0;
             assert(combat_launch_oriented("debris_foam",0,0,(Point){0,5,-10},fronts[0],ups[0]));
             Projectile *foam=campaign_projectiles;
             foam->velocity=(Point){0,0,-4};
@@ -374,7 +463,7 @@ int main(int argc,char **argv){
         // A closed door stops noise and damage. A solid wall beyond an open door
         // still protects against the blast while the noise reaches the next room.
         for(unsigned scenario=0;scenario<3;scenario++){
-            assert(combat_open());director.exits[0]=scenario!=0;
+            assert(open_fixture());director.exits[0]=scenario!=0;
             wall_x=scenario==2?.55f:0;
             states[1]=(EntityState){.enabled=true,.room=1,.position={1,0,0},.hp=1000,.weapon=2};
             assert(combat_launch("grenade",0,0,(Point){0,.9f,.7f},camera.forward));
@@ -385,7 +474,7 @@ int main(int argc,char **argv){
         }
         for(unsigned scenario=0;scenario<3;scenario++){
             defs[1].flags=scenario==2?16:4;defs[1].prop=scenario==2?17:DIRECTOR_NONE;
-            assert(combat_open());wall_x=scenario?.55f:0;
+            assert(open_fixture());wall_x=scenario?.55f:0;
             states[1]=(EntityState){.enabled=true,.room=1,.position={1,0,0},.hp=1000};
             assert(combat_launch("grenade",0,1,(Point){.1f,.9f,0},(Point){1,0,0}));
             campaign_projectiles[0].resting=true;
@@ -396,10 +485,19 @@ int main(int argc,char **argv){
         wall_x=0;director.exits[0]=true;states[1].enabled=false;
         puts("Grenade noise and damage cross an open doorway. Cover blocks damage and a closed doorway blocks both.");
 
+        // Real item physics must continue while the death camera leaves
+        // gameplay events and timed hazards paused.
+        assert(open_fixture());ground=true;wall_x=0;
+        assert(combat_launch("enemy_painkiller",0,0,(Point){0,1,-2},(Point){0,0,-1}));
+        assert(combat_launch("grenade",0,0,(Point){0,1,-2},(Point){0,0,-1}));
+        unsigned blasts_before=explosions;
+        for(unsigned i=0;i<300;i++)combat_settle_drops(1.f/60);
+        assert(campaign_projectiles[0].active && campaign_projectiles[0].dropped);
+        assert(campaign_projectiles[1].active && campaign_projectiles[1].age==0 && explosions==blasts_before);
         retail_pickup("enemy_berettadual","beretta","berettadual",&fx);
         retail_pickup("enemy_molotov","molotov","molotov",&fx);
         retail_pickup("enemy_painkiller","medipack_small","medipack_small",&fx);
-        assert(combat_open() && combat_has_weapon_drops());
+        assert(open_fixture() && combat_has_weapon_drops());
         states[1].room=0;states[1].dead=true;states[1].loot_collected=false;
         // A full pool during a death frame must allow the event to retry.
         for(unsigned i=0;i<PROJECTILE_LIMIT;i++)campaign_projectiles[i].active=true;
@@ -408,14 +506,14 @@ int main(int argc,char **argv){
         assert(combat_drop_on_death(1,"berettadual",muzzle,camera.forward) && states[1].loot_collected);
         assert(campaign_projectiles[0].owner==1 && !strcmp(combat_mesh(campaign_projectiles,&pickup),"beretta") && !pickup);
         assert(!combat_drop_on_death(1,"berettadual",muzzle,camera.forward));
-        assert(combat_open());states[1].loot_collected=false;
+        assert(open_fixture());states[1].loot_collected=false;
         assert(combat_drop_on_death(1,"baseballbat",muzzle,camera.forward) && !campaign_projectiles[0].active);
-        assert(combat_open());ground=true;
+        assert(open_fixture());ground=true;
         combat_launch("clip_beretta",0,0,(Point){0,1.3f,0},(Point){0,0,1});
         for(unsigned i=0;i<120;i++)combat_tick(1.f/60,&fx);
         assert(clip_bounces && clip_stops==1 && campaign_projectiles[0].resting);
         puts("Retail drops cross an occupied doorway, bounce off the wall and become pickups on the floor. Reload debris plays its landing cue once.");
-        defs[1].model=1;assert(combat_open());combat_slow_rounds(false);wall_x=0;
+        defs[1].model=1;assert(open_fixture());combat_slow_rounds(false);wall_x=0;
         states[1]=(EntityState){.enabled=true,.hostile=true,.room=1,.hp=3,.position={1,0,0}};
         assert(combat_aim_target(&player,DIRECTOR_NONE,.8f,&forward,&focus)==DIRECTOR_NONE);
         combat_hitscan(0,0,&camera,camera.eye,muzzle,1,8,100,"bullet_beretta",&fx);
@@ -424,7 +522,7 @@ int main(int argc,char **argv){
         combat_hitscan(0,0,&low,low.eye,low_muzzle,1,8,100,"bullet_beretta",&fx);
         assert(states[1].dead);
         KillRewards rat=combat_take_rewards();assert(!rat.timed && !rat.health && !rat.slow);
-        defs[1].model=3;assert(combat_open());
+        defs[1].model=3;assert(open_fixture());
         states[1]=(EntityState){.enabled=true,.hostile=true,.room=1,.hp=1,.position={1,0,0}};
         combat_slow_rounds(true);
         combat_hitscan(0,0,&camera,camera.eye,muzzle,1,5,100,"bullet_beretta",&fx);
@@ -435,11 +533,30 @@ int main(int argc,char **argv){
         assert(!combat_take_rewards().timed);combat_slow_rounds(false);
         director.count=3;defs[1].flags=16;defs[2]=(EntityDef){.flags=4,.model=3};
         states[2]=(EntityState){.enabled=true,.room=1,.hp=20,.position={1,0,0}};
-        assert(combat_open());
+        assert(open_fixture());
         combat_hitscan(0,0,&camera,camera.eye,muzzle,1,5,100,"bullet_beretta",&fx);
         assert(states[2].hp==15 && states[1].dead);
         puts("Skin capsule, auto-aim exclusion, one-time rewards and travelling shot through a rotated door verified.");
         puts("Retail bullet hits, blood decals and grenade effects verified.");
+
+        // A full adult health bar is 60 internal points. At 48 m the
+        // incoming round needs several ticks and must sample the moving target.
+        director.controls=true;director.count=2;defs[1].flags=4;
+        states[1]=(EntityState){.enabled=true,.room=0,.aim=DIRECTOR_NONE};
+        Camera incoming={.eye={0,1.3f,-48},.forward={0,0,1},.right={1,0,0},.up={0,1,0}};
+        for(unsigned escape=0;escape<2;escape++){
+            assert(open_fixture());combat_set_health_scales(1.2f,1);
+            states[0]=(EntityState){.enabled=true,.hp=60};
+            combat_hitscan(1,0,&incoming,incoming.eye,(Point){0,1.3f,-47.76f},1,70,100,"bullet_sniper",&fx);
+            combat_tick(.05f,&fx);
+            assert(states[0].hp==60 && campaign_projectiles[0].active && campaign_projectiles[0].age==0);
+            combat_tick(.05f,&fx);combat_tick(.05f,&fx);
+            assert(states[0].hp==60);
+            if(escape)states[0].position.x=2;
+            combat_tick(.05f,&fx);
+            assert(fabsf(states[0].hp-(escape?60:60-70/1.2f))<.001f);
+        }
+        puts("Incoming shots take flight time, allow movement and retain the original health scale.");
     }
-    combat_close();puts("Rotated doorway, obstruction, enemy sight and projectile checks passed.");
+    combat_close();free_combatants();puts("Rotated doorway, obstruction, enemy sight and projectile checks passed.");
 }

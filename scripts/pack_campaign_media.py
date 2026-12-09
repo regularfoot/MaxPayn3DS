@@ -5,9 +5,10 @@ import mmap
 import os
 from pathlib import Path
 import re
-import subprocess
 import struct
+
 from dade.maxpayne import ras
+import comic_audio
 from pack_native import write_screen
 from xbox_disc import archive_root, language
 
@@ -96,12 +97,6 @@ def pack(disc,source,out):
     pages.mkdir(parents=True,exist_ok=True)
     zoom=out/'pages-zoom'
     zoom.mkdir(exist_ok=True)
-    waves={p.relative_to(archives/'data/database/sounds').as_posix().casefold():p
-           for p in (archives/'data/database/sounds').rglob('*') if p.suffix.casefold()=='.wav'}
-    def convert(key,dest):
-        tmp=dest.with_suffix('.partial')
-        subprocess.run(['ffmpeg','-nostdin','-loglevel','error','-y','-i',waves[key],'-ac','1','-ar','22050','-f','s16le',tmp],check=True)
-        tmp.replace(dest)
     with (archives/'x_english.ras').open('rb') as f,mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as data:
         for entry in ras.read_directory(data).entries:
             path=Path(entry.path.lower())
@@ -112,10 +107,7 @@ def pack(disc,source,out):
             if path.stem!='black':
                 large=zoom/dest.name
                 tmp=large.with_suffix('.partial');write_screen(image,tmp,comic=True,size=(800,480));tmp.replace(large)
-            key=f'story/{path.parts[-3]}/{path.stem}.wav'
-            narration=dest.with_suffix('.pcm')
-            if key in waves:convert(key,narration)
-            else:narration.unlink(missing_ok=True)
+    comic_audio.pack(disc,pages)
     table=(out/'objectives')
     table.mkdir(exist_ok=True)
     with (archives/'x_english.ras').open('rb') as f,mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as data:

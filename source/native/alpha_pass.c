@@ -1,4 +1,5 @@
 #include "alpha_pass.h"
+#include "world_depth.h"
 #include "campaign_world.h"
 #include <stdlib.h>
 #include <string.h>
@@ -42,7 +43,7 @@ static void draw_queued(void){
     enum {FOG_UNSET,FOG_OFF,FOG_SCENE,FOG_BLACK} fog=FOG_UNSET;
     int style=-1;float bias=-1;
     const Draw *previous=NULL;
-    C3D_DepthTest(true,GPU_GEQUAL,GPU_WRITE_COLOR);
+    C3D_DepthTest(true,world_compare(),GPU_WRITE_COLOR);
     // Match Alpha Order: decals first, with submission order within each pass.
     for(unsigned pass=0;pass<2;pass++){
         bool decals=pass==0;
@@ -54,7 +55,7 @@ static void draw_queued(void){
                 end+=list[i].count;
                 i=next_draw(i+1,decals);
             }
-            if(bias!=d->bias){C3D_DepthMap(true,-1,d->bias);bias=d->bias;}
+            if(bias!=d->bias){world_map(d->bias);bias=d->bias;}
             bool style_changed=style!=(int)d->style;
             if(style_changed){
                 style=d->style;
@@ -73,7 +74,7 @@ static void draw_queued(void){
                 bool skin=style==ALPHA_SKIN_LIT || style==ALPHA_SKIN_TINT;
                 C3D_SetAttrInfo(world?world_attr:skin?skin_attr:sprite_attr);
                 C3D_CullFace(skin || style==ALPHA_WORLD_DEPTH_CULLED?GPU_CULL_FRONT_CCW:GPU_CULL_NONE);
-                C3D_DepthTest(true,GPU_GEQUAL,surface_depth?GPU_WRITE_ALL:GPU_WRITE_COLOR);
+                C3D_DepthTest(true,world_compare(),surface_depth?GPU_WRITE_ALL:GPU_WRITE_COLOR);
                 C3D_AlphaTest(true,GPU_GREATER,style==ALPHA_WORLD || surface_depth || style==ALPHA_DECAL?15:(world || skin)?0:style==ALPHA_MARK?4:3);
                 C3D_AlphaBlend(GPU_BLEND_ADD,GPU_BLEND_ADD,GPU_SRC_ALPHA,additive?GPU_ONE:GPU_ONE_MINUS_SRC_ALPHA,GPU_ONE,GPU_ZERO);
                 if(world){

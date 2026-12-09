@@ -200,12 +200,275 @@ static bool test_startroom_ambush(void){
  director_activate_character(first);director_activate_character(second);
  return director.state[first].hostile && director.state[second].hostile;
 }
+// The host story harness does not link the renderer's portal traversal.
+// T2's exit at z=-7.96875 maps to T1 at z=3.53125 in p2_l3-1.mpc.
+static bool restaurant_door_frame(unsigned from,unsigned to,Point p,Point *mapped){
+ if(from==14 && to==15 && fabsf(p.z-3.53125f)<=.5f && p.x>=0 && p.x<=3){
+  *mapped=(Point){p.x-7.5f,p.y,p.z-11.5f};
+  return true;
+ }
+ if(from!=15 || to!=14 || fabsf(p.z+7.96875f)>.5f || p.x<-7.5f || p.x>-4.5f)return false;
+ *mapped=(Point){p.x+7.5f,p.y,p.z+11.5f};
+ return true;
+}
+static bool test_restaurant(void){
+ unsigned kill=director_find("::t1::kill_trigger"),stop=director_find("::t2::stop_previous_lights_trigger");
+ unsigned k2=director_find("::k2::fire_dummy1"),next=director_find("::t2::fire_dummy");
+ unsigned rat=director_find("::t2::rat_controller1::r2");
+ unsigned left=director_find("::t1::t1"),right=director_find("::t1::t2");
+ if(kill>=director.count || stop>=director.count || k2>=director.count || next>=director.count ||
+    rat>=director.count || left>=director.count || right>=director.count)return false;
+ EntityState *s=director.state;
+ // The stationary rat in the next room used to close T1 at level start.
+ if(!s[rat].enabled || s[kill].enabled || !s[stop].enabled)return false;
+ // Recreate the old checkpoint by running the actual premature event.
+ director_event(stop,EV_ENTITY,"t_activate");
+ if(!s[kill].enabled || s[stop].enabled || strcmp(director_text(s[k2].state),"secondary"))return false;
+ director_repair_fire_checkpoint();
+ if(s[kill].enabled || !s[stop].enabled || strcmp(director_text(s[k2].state),"initial"))return false;
+ Player p={.position={1.28f,-2,.073f}};
+ director_player(&p,s[kill].room,false);
+ if(s[0].dead || s[0].hp<=0)return false;
+ // Approach slightly off the seam. Both leaves must yield to the player.
+ p.position=(Point){1.31f,-2,3.29f};
+ room=s[kill].room;
+ director_player(&p,room,false);
+ if(s[left].enabled || s[right].enabled || s[0].dead)return false;
+
+ // Wait at the open doors. Completion starts T2 and sends the rats running
+ // even though Max is still in T1. Force a real crossing as well so the
+ // check does not depend on which movement command the randomizer chooses.
+ advance(30);
+ if(strcmp(director_text(s[next].state),"started"))return false;
+ s[rat].position=(Point){-6.67f,-2,4.23f};
+ director_character_contacts();
+ if(s[kill].enabled || !s[stop].enabled || s[0].dead)return false;
+ advance(270);
+ if(s[kill].enabled || !s[stop].enabled || s[0].dead || s[0].room!=room)return false;
+
+ // Reproduce a checkpoint between the erroneous closure and the next
+ // player contact. Repair the passage without rewinding T2's active fire.
+ director_event(stop,EV_ENTITY,"t_activate");
+ if(!s[kill].enabled || s[stop].enabled)return false;
+ unsigned clip=s[next].clip;
+ float time=s[next].time;
+ director_repair_fire_checkpoint();
+ if(s[kill].enabled || !s[stop].enabled || strcmp(director_text(s[next].state),"started") ||
+    s[next].clip!=clip || s[next].time!=time)return false;
+
+ // A save just over the seam already belongs to T2, but is still inside
+ // the same T1 hazard. Repair before evaluating the first player contact.
+ director_contact_frame(restaurant_door_frame);
+ Point lip={-6,-2,-7.9f};
+ s[0].room=s[stop].room;s[0].position=lip;
+ director_event(stop,EV_ENTITY,"t_activate");
+ if(!s[kill].enabled || s[stop].enabled)return false;
+ director_repair_fire_checkpoint();
+ if(s[kill].enabled || !s[stop].enabled)return false;
+ p.position=lip;
+ director_player(&p,s[stop].room,false);
+ if(s[0].dead || s[0].hp<=0)return false;
+
+ // Max crossing the sensor must still close the passage. Loading on the
+ // far side must preserve that closure, including the original return hazard.
+ p.position=s[stop].position;
+ director_player(&p,s[stop].room,false);
+ if(!s[kill].enabled || s[stop].enabled)return false;
+ director_repair_fire_checkpoint();
+ if(!s[kill].enabled || s[stop].enabled || s[0].dead)return false;
+ p.position=lip;
+ director_player(&p,s[stop].room,false);
+ director_contact_frame(NULL);
+ return s[0].hp<=0 || s[0].dead;
+}
+static bool contact_armed(unsigned id){
+ unsigned prop=director.def[id].prop;
+ return director.state[id].enabled && (prop>=CAMPAIGN_PROPS || campaign_props[prop].solid);
+}
+static unsigned touched_leaf=DIRECTOR_NONE;
+static bool door_contact(unsigned prop){return prop==touched_leaf;}
+static bool test_restaurant_doors(bool back_handle){
+ unsigned left=director_find("::t2::door1"),right=director_find("::t2::door2");
+ unsigned t1=director_find("::t1::t1"),t2=director_find("::t1::t2");
+ unsigned t3=director_find("::t2::t3"),t4=director_find("::t2::t4");
+ if(left>=director.count || right>=director.count || t1>=director.count || t2>=director.count ||
+    t3>=director.count || t4>=director.count)return false;
+ unsigned a=director.def[left].prop,b=director.def[right].prop;
+ if(a>=CAMPAIGN_PROPS || b>=CAMPAIGN_PROPS)return false;
+ EntityState *s=director.state;
+ director_contact_frame(restaurant_door_frame);
+ // Approach the left hinge outside the hand sensor. The recorded blocked
+ // step must reach the actual leaf through the portal without a touch hint.
+ Player p={.position={.512f,-2,3.05f}};
+ director_player(&p,s[t1].room,false);
+ if(!s[t1].enabled || !s[t2].enabled || !s[t3].enabled || !s[t4].enabled)return false;
+ p.position.z=3.277f;
+ director_player(&p,s[t1].room,false);
+ director_tick(.1f);
+ if(s[t1].enabled || s[t4].enabled || !s[t2].enabled || !s[t3].enabled ||
+    campaign_props[a].matrix[2]<=0 || campaign_props[b].moved)return false;
+ // Push the other leaf from T2. Test both a rejected long step near
+ // its hinge and a handle position within reach of the opposite sensor.
+ p.yaw=3.14159265f;
+ if(back_handle)p.position=(Point){-5.6875f,-2,-7.69f};
+ else{
+  p.position=(Point){-5.012f,-2,-7.56f};
+  director_mesh_contact(door_contact);
+  touched_leaf=b;
+ }
+ director_player(&p,s[t3].room,false);
+ director_tick(.1f);
+ touched_leaf=DIRECTOR_NONE;
+ director_mesh_contact(NULL);
+ director_contact_frame(NULL);
+ return !s[t2].enabled && !s[t3].enabled && campaign_props[b].matrix[2]>0;
+}
+static bool test_same_room_doors(float side){
+ // The two mirrored doors in p1_l5-1 each have both sensors in one room.
+ // Approach one at the handle (both sensors in reach), the other at its
+ // hinge (only the physical leaf in reach). Each must swing away from Max.
+ const char *names[]={"::startroom::door_dummy2::door","::startroom::door_dummy3::door"};
+ const float x[]={8.8125f,-9.4f};
+ for(unsigned i=0;i<2;i++){
+  unsigned door=director_find(names[i]);
+  if(door>=director.count || director.def[door].prop>=CAMPAIGN_PROPS)return false;
+  CampaignProp *leaf=campaign_props+director.def[door].prop;
+  Player p={.position={x[i],-3,1.5f+side*.28f},.yaw=side>0?3.14159265f:0};
+  director_player(&p,director.state[door].room,false);
+  director_tick(.1f);
+  // The free end points along -X for the first door and +X for the second.
+  if(!leaf->moved || leaf->matrix[2]*side*(i?-1:1)<=0)return false;
+ }
+ return true;
+}
+static bool test_fire_gate(const char *gate_name,const char *hazard_name,unsigned npc,Point feet){
+ unsigned gate=director_find(gate_name),hazard=director_find(hazard_name);
+ if(gate>=director.count || hazard>=director.count || npc>=director.count)return false;
+ EntityState *s=director.state;
+ if(!contact_armed(gate) || contact_armed(hazard) || !s[npc].enabled || s[npc].dead)return false;
+ // The same physical crossing by an NPC must leave the path open for Max.
+ s[npc].room=s[gate].room;s[npc].position=feet;
+ director_character_contacts();
+ if(!contact_armed(gate) || contact_armed(hazard))return false;
+ Player p={.position=feet};
+ director_player(&p,s[gate].room,false);
+ return !contact_armed(gate) && contact_armed(hazard) && !s[0].dead;
+}
+static bool test_fire_meshes(const char *stage){
+ if(!strcmp(stage,"p2_l3-2"))
+  return test_fire_gate("::a1::kill_flames_trigger","::r1::kill_trigger",
+                        director_find("::a1::e1"),(Point){-5,-2,.5f});
+ unsigned rat=director_find("::t2::rat_controller1::r2");
+ if(!test_fire_gate("::2::trigger_stairflames","::2::kill_trigger",rat,(Point){-5,-3.5f,2.5f}) ||
+    !test_fire_gate("::2::room_end_trigger","::2::room_kill_trigger",rat,(Point){-4,-3.5f,8}))return false;
+ // The actual hazard is still a normal contact and affects its activator.
+ director.state[rat].position=(Point){-4,-3.5f,3};
+ director_character_contacts();
+ return director.state[rat].dead && !director.state[0].dead;
+}
+static bool test_manor_door(void){
+ unsigned joe=director_find("::startroom::joe"),runner=director_find("::bedroom1::e1");
+ unsigned guard=director_find("::bedroom2::e3"),mark=director_find("::teleport::invisible");
+ unsigned approach=director_find("::startroom::door04::change_state_trigger");
+ unsigned handle=director_find("::startroom::door04::t4"),door=director_find("::startroom::door04::door");
+ unsigned sensor=director_find("::bedroom2::detect_m79"),detector=director_find("::bedroom1::explosion_detector");
+ unsigned entry=director_find("::startroom::toggle3"),exit=director_find("::bedroom1::toggle3");
+ if(joe>=director.count || runner>=director.count || guard>=director.count || mark>=director.count ||
+    approach>=director.count || handle>=director.count || door>=director.count || sensor>=director.count ||
+    detector>=director.count || entry>=director.count || exit>=director.count)return false;
+ unsigned panel=director.def[door].prop,prop=director.def[detector].prop;
+ unsigned a=director.def[entry].exit,b=director.def[exit].exit;
+ if(panel>=CAMPAIGN_PROPS || prop>=CAMPAIGN_PROPS || a>=DIRECTOR_EXITS || b>=DIRECTOR_EXITS)return false;
+ EntityState *s=director.state;
+ unsigned offstage=s[mark].room;
+ if(!s[joe].invulnerable || !s[runner].invulnerable || s[approach].enabled ||
+    !campaign_props[prop].hidden || director.exits[a] || director.exits[b])return false;
+ // Resolve the two encounters through their authored death events.
+ visit("::gunroom::disable_invulnerability","t_activate",0);
+ director_hit(joe,s[joe].hp);
+ if(!s[joe].dead || s[runner].invulnerable || strcmp(director_text(s[handle].state),"open"))return false;
+ advance(30);
+ if(s[runner].room!=s[door].room || !director.exits[a] || !director.exits[b])return false;
+ advance(90);
+ if(director.exits[a] || director.exits[b])return false;
+ director_hit(runner,s[runner].hp);
+ advance(6);
+ if(!s[runner].dead || !s[approach].enabled || s[mark].room!=s[detector].room)return false;
+ room=s[handle].room;
+ Player p={.position={-8.8f,1.125f,.875f}};
+ director_player(&p,room,false);
+ if(strcmp(director_text(s[handle].state),"gonna_blow") || !s[sensor].enabled)return false;
+ p.position.x=-9.72f;
+ director_player(&p,room,false);
+ if(strcmp(director_text(s[handle].state),"locked"))return false;
+ advance(180);
+ if(!s[guard].hostile || s[guard].aim!=mark || s[guard].active_seconds<=0 ||
+    s[guard].room==room || s[mark].room==room || s[guard].room==s[mark].room)return false;
+ // Reproduce the state of an old save left waiting past ForceUpdate.
+ // The order and its target must still be usable without replaying dialogue.
+ advance(630);
+ director_restore_poses();
+ if(s[guard].active_seconds>0 || !s[guard].hostile || s[guard].aim!=mark ||
+    !s[sensor].enabled || !campaign_props[prop].hidden || director.exits[a] || director.exits[b])return false;
+ // This director harness has no combat simulation. Supply its two contacts
+ // in room-local coordinates and let the original scripts perform the breach.
+ Point from={-2,-1.4f,5},to={-1.6f,-1.4f,5};
+ // A continuing segment already inside the sensor must not fire it again.
+ // A new projectile born there must fire it, even before any impact.
+ director_trajectory(from,to,s[guard].room,guard,true);
+ if(!s[sensor].enabled || !campaign_props[prop].hidden)return false;
+ director_trajectory(from,to,s[guard].room,guard,false);
+ if(s[sensor].enabled || campaign_props[prop].hidden || s[detector].dead ||
+    director.exits[a] || director.exits[b])return false;
+ Point hit=s[detector].position,start=hit;start.x-=.4f;
+ director_bullet(start,hit,s[detector].room,prop,10,guard);
+ return s[detector].dead && campaign_props[prop].hidden && campaign_props[panel].hidden &&
+        director.exits[a] && director.exits[b] && s[guard].aim==0 && s[mark].room==offstage;
+}
+static bool test_service_shaft(void){
+ unsigned sensor=director_find("::shaft::grenade_detect1"),detector=director_find("::shaft::grenade_detect2");
+ unsigned door=director_find("::storage::service_shaft_door"),broken=director_find("::storage::service_shaft_door2");
+ if(sensor>=director.count || detector>=director.count || door>=director.count || broken>=director.count)return false;
+ unsigned prop=director.def[detector].prop,a=director.def[door].prop,b=director.def[broken].prop;
+ if(prop>=CAMPAIGN_PROPS || a>=CAMPAIGN_PROPS || b>=CAMPAIGN_PROPS)return false;
+ if(!campaign_props[prop].hidden || campaign_props[a].hidden || !campaign_props[b].hidden)return false;
+ // This time the projectile starts outside. Crossing the volume in flight
+ // reveals the detector. Only its subsequent destruction swaps the door.
+ Point end=director.state[sensor].position,start=end;start.y+=2;
+ director_trajectory(start,end,director.state[sensor].room,0,true);
+ if(campaign_props[prop].hidden || campaign_props[a].hidden || !campaign_props[b].hidden)return false;
+ director_hit(detector,director.state[detector].hp);
+ return campaign_props[a].hidden && !campaign_props[b].hidden;
+}
+static bool test_crane_awareness(void){
+ unsigned snipers[4];
+ for(unsigned i=0;i<4;i++){
+  char name[32];snprintf(name,sizeof name,"::cr::sniper%02u",i+1);
+  snipers[i]=director_find(name);
+  if(snipers[i]>=director.count || director.state[snipers[i]].activated ||
+     strcmp(director_text(director.state[snipers[i]].ai),"idle"))return false;
+ }
+ room=director.state[snipers[0]].room;
+ Player p={.position={29,.5f,-40}};
+ director_player(&p,room,false);
+ for(unsigned i=0;i<4;i++)if(director.state[snipers[i]].activated)return false;
+ // The perception path can still dispatch the real OnActivate messages.
+ director_activate_character(snipers[1]);
+ const EntityState *s=director.state+snipers[1];
+ return s->activated && s->hostile && s->target==director_find("::cr::snipe02") &&
+     !strcmp(director_text(s->ai),"standandshootstatic");
+}
 
 int main(int argc,char **argv){
  if(argc!=4 && !(argc==5 && (!strcmp(argv[4],"--lose-escort") || !strcmp(argv[4],"--lockers") ||
                              !strcmp(argv[4],"--wounds") || !strcmp(argv[4],"--rats") ||
                              !strcmp(argv[4],"--passive-rats") || !strcmp(argv[4],"--scripted-combat") ||
-                             !strcmp(argv[4],"--cinematic-weapon") || !strcmp(argv[4],"--ambush"))))return 2;
+                             !strcmp(argv[4],"--cinematic-weapon") || !strcmp(argv[4],"--ambush") ||
+                             !strcmp(argv[4],"--restaurant") || !strcmp(argv[4],"--fire-meshes") ||
+                             !strcmp(argv[4],"--door-edges") || !strcmp(argv[4],"--door-front") ||
+                             !strcmp(argv[4],"--door-back") || !strcmp(argv[4],"--manor-door") ||
+                             !strcmp(argv[4],"--service-shaft") ||
+                             !strcmp(argv[4],"--crane-awareness"))))return 2;
  root=argv[1];FILE *input=fopen(argv[3],"r");if(!input)return 3;
  if(!director_open(argv[2],record_tip,stderr))return 4;
  if(argc==5 && !strcmp(argv[4],"--wounds")){
@@ -238,6 +501,15 @@ int main(int argc,char **argv){
   else if(!strcmp(argv[4],"--scripted-combat"))passed=test_scripted_combat();
   else if(!strcmp(argv[4],"--cinematic-weapon"))passed=test_cinematic_weapon();
   else if(!strcmp(argv[4],"--ambush"))passed=test_startroom_ambush();
+  else if(!strcmp(argv[4],"--restaurant"))passed=test_restaurant();
+  else if(!strcmp(argv[4],"--fire-meshes"))passed=test_fire_meshes(argv[2]);
+  else if(!strcmp(argv[4],"--door-edges"))passed=test_restaurant_doors(false);
+  else if(!strcmp(argv[4],"--door-front"))passed=test_same_room_doors(1);
+  else if(!strcmp(argv[4],"--door-back"))passed=!strcmp(argv[2],"p2_l3-1")?
+      test_restaurant_doors(true):test_same_room_doors(-1);
+  else if(!strcmp(argv[4],"--manor-door"))passed=test_manor_door();
+  else if(!strcmp(argv[4],"--service-shaft"))passed=test_service_shaft();
+  else if(!strcmp(argv[4],"--crane-awareness"))passed=test_crane_awareness();
   else {visit("::b::helper","death",1800);passed=director.reload;}
   campaign_nav_close();campaign_bounds_close();free(agents);free(support);director_close();
   return passed?0:9;

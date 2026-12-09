@@ -100,7 +100,11 @@ def pack_player(read, encode_texture, dest, enemy=False, young=False, skin_model
         textures, parts, points, corners, indices = [], [], [], [], defaultdict(list)
         models = [(skin_dir,body+'.kfs',0),(gun_dir,'beretta_lod0.kf2',1),
                   ('data/database/weapons/pumpshotgun/','pumpshotgun_Lod0.kf2',2)]
-        if young:
+        if skin_model:
+            # Campaign equipment is drawn from weapons/*.mesh at the animated
+            # hand sockets. Only standalone characters use embedded weapons.
+            models=models[:1]
+        elif young:
             models=models[:2]
         elif not enemy:
             models.append(('data/database/weapons/sniper/','sniper_lod0.kf2',3))
@@ -178,7 +182,7 @@ def pack_player(read, encode_texture, dest, enemy=False, young=False, skin_model
             for end in ends: out.write(struct.pack('<II',*end))
             out.write(upper)
             out.write(bytes(parts))
-            # Both rigs use exactly the same weapon models and material order.
+            # Standalone enemies share the player's embedded weapon textures.
             for data, part in zip(textures, parts, strict=True):
                 if skin_model or not enemy or not part:
                     out.write(data)

@@ -10,6 +10,61 @@ static Bounds *blocks,*owned_blocks;
 static const Triangle *triangles;
 static const uint8_t *masks;
 static unsigned triangle_count,block_count,block_capacity;
+// The five near-plane rays, movement and ground probes often cover the same
+// few metres. Keep conservative lists of intersecting blocks in face order.
+// Overflow and long rays use the full scan, so this is optional acceleration.
+enum { LOCAL_SETS=4, LOCAL_BLOCKS=128 };
+typedef struct {
+    Bounds box;
+    unsigned count;
+    uint16_t ids[LOCAL_BLOCKS],faces[LOCAL_BLOCKS];
+    uint32_t known[(LOCAL_BLOCKS+31)/32];
+} LocalSet;
+_Static_assert(BLOCK_SIZE==16, "one face candidate mask per collision block");
+static LocalSet local_sets[LOCAL_SETS];
+static unsigned local_used,local_next;
+static bool intersects(Point lo,Point hi,const Bounds *b){
+    return !(hi.x<b->low.x || lo.x>b->high.x || hi.z<b->low.z || lo.z>b->high.z || hi.y<b->low.y || lo.y>b->high.y);
+}
+static LocalSet *local_blocks(Point lo,Point hi){
+    if(block_count<20 || block_count>UINT16_MAX || hi.x-lo.x>5 || hi.y-lo.y>5 || hi.z-lo.z>5)return NULL;
+    for(unsigned i=0;i<local_used;i++){
+        LocalSet *s=local_sets+i;const Bounds *b=&s->box;
+        if(lo.x>=b->low.x && hi.x<=b->high.x && lo.z>=b->low.z && hi.z<=b->high.z && lo.y>=b->low.y && hi.y<=b->high.y)
+            return s->count<=LOCAL_BLOCKS?s:NULL;
+    }
+    LocalSet *s=local_sets+local_next;local_next=(local_next+1)%LOCAL_SETS;
+    if(local_used<LOCAL_SETS)local_used++;
+    s->box=(Bounds){{lo.x-1.5f,lo.y-.8f,lo.z-1.5f},{hi.x+1.5f,hi.y+.8f,hi.z+1.5f}};
+    s->count=0;memset(s->known,0,sizeof s->known);
+    for(unsigned i=0;i<block_count;i++)if(intersects(s->box.low,s->box.high,blocks+i)){
+        if(s->count==LOCAL_BLOCKS){s->count++;return NULL;}
+        s->ids[s->count++]=i;
+    }
+    return s;
+}
+// A query only needs detailed masks for the blocks it actually visits.
+static unsigned local_face_mask(LocalSet *s,unsigned index,unsigned group){
+    if(!s)return UINT16_MAX;
+    uint32_t bit=1u<<(index%32);
+    if(!(s->known[index/32]&bit)){
+        unsigned bits=0;unsigned first=group*BLOCK_SIZE,limit=first+BLOCK_SIZE;
+        if(limit>triangle_count)limit=triangle_count;
+        Point lo=s->box.low,hi=s->box.high;
+        // Pad the footprint for intersection roundoff near shared edges.
+        lo.x-=.004f;lo.z-=.004f;hi.x+=.004f;hi.z+=.004f;
+        for(unsigned j=first;j<limit;j++){
+            const Triangle *t=triangles+j;
+            const Point a=t->a,b=t->b,c=t->c;
+            if((lo.x>a.x && lo.x>b.x && lo.x>c.x) || (hi.x<a.x && hi.x<b.x && hi.x<c.x) ||
+               (lo.z>a.z && lo.z>b.z && lo.z>c.z) || (hi.z<a.z && hi.z<b.z && hi.z<c.z))continue;
+            bits|=1u<<(j-first);
+        }
+        s->known[index/32]|=bit;s->faces[index]=bits;
+    }
+    return s->faces[index];
+}
+
 static unsigned body_contacts[32],body_contact_count;
 bool scene_body_touched(unsigned first,unsigned count){
     for(unsigned i=0;i<body_contact_count;i++)if(body_contacts[i]>=first && body_contacts[i]-first<count)return true;
@@ -45,6 +100,7 @@ bool scene_reserve(unsigned faces){
     owned_blocks=space;block_capacity=needed;return true;
 }
 void scene_bind(const Triangle *faces,unsigned count,const uint8_t *mask,SceneBounds *bounds){
+    local_used=local_next=0;
     body_contact_count=0;
     masks=mask;triangle_count=count;triangles=faces;block_count=(count+BLOCK_SIZE-1)/BLOCK_SIZE;blocks=bounds;
 }
@@ -58,6 +114,8 @@ bool scene_open_bounds(const Triangle *faces,unsigned count,const uint8_t *mask,
 }
 void scene_refit(unsigned first_face,unsigned count) {
     if(!count || first_face>=triangle_count || count>triangle_count-first_face)return;
+    // A refit can bring a moving surface into a formerly empty cached region.
+    local_used=local_next=0;
     unsigned last=(first_face+count-1)/BLOCK_SIZE;
     for (unsigned i=first_face/BLOCK_SIZE;i<=last;i++) {
         unsigned first=i*BLOCK_SIZE,n=triangle_count-first;
@@ -65,7 +123,7 @@ void scene_refit(unsigned first_face,unsigned count) {
         scene_face_bounds(triangles+first,n,&blocks[i].low,&blocks[i].high);
     }
 }
-void scene_close(void) { free(owned_blocks);owned_blocks=NULL;blocks=NULL;triangles=NULL;masks=NULL;triangle_count=block_count=block_capacity=0; }
+void scene_close(void) { free(owned_blocks);owned_blocks=NULL;blocks=NULL;triangles=NULL;masks=NULL;triangle_count=block_count=block_capacity=local_used=local_next=0; }
 
 static bool ray_triangle_edge(const Triangle *triangle,Point start,Point dir,float *distance){
     const float origin[]={start.x,start.y,start.z},ray[]={dir.x,dir.y,dir.z};
@@ -106,17 +164,23 @@ bool scene_triangle(const Triangle *t,Point start,Point dir,float *nearest,Point
     if (distance<.001f || distance>*nearest) return false;
     *nearest=distance;*normal=cross(ab,ac);return true;
 }
+static bool walkable_face(unsigned face,void *context);
 bool scene_trace_filtered(Point start,Point dir,float length,unsigned mask,Hit *hit,
                           bool (*accept)(unsigned face,void *context),void *context) {
     Point end=add(start,dir,length),lo=low(start,end),hi=high(start,end),normal={0};
     float nearest=length;
     bool found=false;unsigned face=0;
-    for (unsigned i=0;i<block_count;i++) {
+    // A user filter can issue another trace while this one is in progress.
+    LocalSet *near=!accept || accept==walkable_face?local_blocks(lo,hi):NULL;
+    for (unsigned k=0,end=near?near->count:block_count;k<end;k++) {
+        unsigned i=near?near->ids[k]:k;
         const Bounds b=blocks[i];
         if (hi.x<b.low.x || lo.x>b.high.x || hi.y<b.low.y || lo.y>b.high.y || hi.z<b.low.z || lo.z>b.high.z) continue;
         unsigned limit=(i+1)*BLOCK_SIZE;
         if (limit>triangle_count) limit=triangle_count;
-        for (unsigned j=i*BLOCK_SIZE;j<limit;j++) {
+        unsigned bits=local_face_mask(near,k,i);
+        for (unsigned j=i*BLOCK_SIZE;bits && j<limit;j++,bits>>=1) {
+            if(!(bits&1))continue;
             if(masks && !(masks[j]&mask))continue;
             const Triangle *t=triangles+j;
             float distance=nearest;Point candidate;
@@ -184,8 +248,6 @@ void scene_clip_camera(Camera *camera,Point pivot,CameraTrace trace){
     camera->eye=add(pivot,clear,1);
     camera->distance=sqrtf(dot(clear,clear));
 }
-// Keep the authored shot when the subject fits inside the lens. If the arm hits
-// geometry, look back at the body from the clipped eye or find a clear side.
 static const float body_clearance=1.85f;
 static bool frame_body(Camera *c,Point pivot,Point arm,CameraTrace trace){
     Point forward=unit(add((Point){0},arm,-1));
@@ -195,86 +257,178 @@ static bool frame_body(Camera *c,Point pivot,Point arm,CameraTrace trace){
     c->eye=add(pivot,clear,1);c->distance=sqrtf(dot(clear,clear));
     c->forward=forward;c->right=right;c->up=up;return true;
 }
-bool scene_death_camera(Camera *c,Point pivot,CameraTrace trace){
-    Point authored=add(c->eye,pivot,-1);
-    float length=sqrtf(dot(authored,authored));
-    scene_clip_camera(c,pivot,trace);
-    if(c->distance>=body_clearance && authored.y>=-.30f && c->distance>=length-.001f &&
-       dot(unit(authored),c->forward)<-.93f)return true;
-    // Several retail orbit tracks pass within a metre of the feet or below the
-    // floor. Keep their azimuth as they move through the clearance envelope.
-    if(authored.x*authored.x+authored.z*authored.z>.0025f){
-        Point arm=authored;arm.y=fmaxf(arm.y,.12f);
-        float scale=fmaxf(1,(body_clearance+.02f)/sqrtf(dot(arm,arm)));
-        if(frame_body(c,pivot,add((Point){0},arm,scale),trace))return true;
+bool scene_death_camera(DeathCamera *orbit,Camera *c,Point pivot,float dt,CameraTrace trace){
+    // Several tracks orbit within a metre of the feet, even below the floor.
+    // Keep their azimuth, push-in and downward tilt, with space for the body.
+    Point track=add(c->eye,pivot,-1),old=orbit->arm;
+    float radius=hypotf(track.x,track.z),previous=hypotf(old.x,old.z);
+    float angle=radius>.05f?atan2f(track.x,track.z):previous>.05f?atan2f(old.x,old.z):0;
+    float range=2.1f+.3f*fminf(2,fmaxf(0,radius-.75f));
+    float height=fmaxf(track.y,.38f+1.65f*fmaxf(0,-c->forward.y));
+    if(previous>.05f){
+        // Filter on the circle. A straight blend between opposite sides can
+        // pass through the actor. Retract instantly, ease back out of cover.
+        float before=atan2f(old.x,old.z),turn=angle-before;
+        if(turn>3.14159265f)turn-=6.28318531f;
+        if(turn< -3.14159265f)turn+=6.28318531f;
+        dt=fminf(.05f,fmaxf(0,dt));
+        float blend=1-expf(-14*dt),limit=3.6f*dt;
+        angle=before+fminf(limit,fmaxf(-limit,turn*blend));
+        range=previous+(range-previous)*blend;
+        height=old.y+(height-old.y)*blend;
     }
-    Point back={authored.x,0,authored.z};
-    if(dot(back,back)<.0025f)back=(Point){0,0,-1};
-    back=unit(back);
-    Point arms[]={back,{-back.z,0,back.x},{back.z,0,-back.x},{-back.x,0,-back.z}};
-    for(unsigned i=0;i<4;i++){
-        Point arm={2.45f*arms[i].x,.85f,2.45f*arms[i].z};
-        if(frame_body(c,pivot,arm,trace))return true;
+    Point arm={range*sinf(angle),height,range*cosf(angle)};
+    bool clear=frame_body(c,pivot,arm,trace);
+    // At a shallow wall angle a tiny rotation can cost half a metre of
+    // framing. Prefer the previous side when it still has more clearance.
+    bool shortened=clear && c->distance*c->distance+.001f<dot(arm,arm);
+    if(previous>.05f && (!clear || (shortened && c->distance+2*dt<sqrtf(dot(old,old))))){
+        Camera held=*c;
+        if(frame_body(&held,pivot,old,trace) && (!clear || held.distance>c->distance)){
+            *c=held;clear=true;
+        }
     }
-    return false;
+    if(!clear){
+        // Only cut if the last angle is obstructed too. Try both nearby
+        // diagonals before the opposite wall, then look over low furniture.
+        static const int sides[]={1,-1,2,-2,3,-3,4,0};
+        unsigned i=0;
+        for(;i<sizeof sides/sizeof sides[0];i++){
+            float side=angle+sides[i]*.78539816f;
+            float reach=sides[i]?2.3f:1.35f;
+            Point alternate={reach*sinf(side),sides[i]?.85f:1.8f,reach*cosf(side)};
+            if(frame_body(c,pivot,alternate,trace))break;
+        }
+        if(i==sizeof sides/sizeof sides[0]){orbit->arm=(Point){0};return false;}
+    }
+    orbit->arm=add(c->eye,pivot,-1);
+    return true;
 }
 void scene_pause_begin(PauseCamera *o,const Camera *entry,const Player *p){
-    Point pivot=p->position;pivot.y+=p->crouched?.76f:1.15f;
+    Point pivot=p->position;pivot.y+=p->crouched?.69f:.95f;
     Point arm=add(entry->eye,pivot,-1);
-    *o=(PauseCamera){.view=*entry,.pivot=pivot,.angle=atan2f(arm.x,arm.z),.direction=1,
-        .radius=fminf(2.6f,fmaxf(2.2f,hypotf(arm.x,arm.z))),
-        .height=fminf(.9f,fmaxf(.25f,arm.y))};
+    float horizontal=hypotf(arm.x,arm.z);
+    // A scoped view starts inside Max. Pull out behind his facing direction
+    // instead of orbiting from an arbitrary world axis through his head.
+    bool close=horizontal<.35f;
+    *o=(PauseCamera){.view=*entry,.pivot=pivot,.entry_forward=entry->forward,
+        .angle=close?p->yaw+3.14159265f:atan2f(arm.x,arm.z),.direction=1,
+        .radius=p->crouched?2.05f:2.4f,.entry_pitch=close?.22f:atan2f(arm.y,horizontal)};
+}
+static Camera pause_view(const PauseCamera *o,float angle,float pitch,float radius,float blend,CameraTrace trace){
+    float cp=cosf(pitch);
+    Point back={cp*sinf(angle),sinf(pitch),cp*cosf(angle)};
+    Camera view=o->view;
+    view.forward=unit(add(add((Point){0},o->entry_forward,1-blend),back,-blend));
+    view.right=unit(cross((Point){0,1,0},view.forward));
+    view.up=cross(view.forward,view.right);
+    // Include the sweep margin in the probe, so grazing a wall does not
+    // introduce a sudden ten-centimetre jump as soon as the ray reaches it.
+    Point arm=add((Point){0},back,radius+.10f);
+    Point clear=sweep(o->pivot,arm,view.right,view.up,trace);
+    view.distance=fminf(radius,sqrtf(dot(clear,clear)));
+    view.eye=add(o->pivot,back,view.distance);
+    return view;
 }
 void scene_pause_step(PauseCamera *o,float dt,CameraTrace trace){
-    // Reverse at a wall instead of orbiting through it or snapping to another side.
-    float step=fminf(.05f,fmaxf(0,dt))*.22f;
-    for(unsigned attempt=0;attempt<2;attempt++){
-        float angle=o->angle+step*o->direction;
-        Point arm={o->radius*sinf(angle),o->height,o->radius*cosf(angle)};
-        Camera candidate=o->view;
-        if(frame_body(&candidate,o->pivot,arm,trace) && candidate.distance>=hypotf(o->radius,o->height)-.001f){
-            o->angle=angle;o->view=candidate;o->orbiting=true;return;
-        }
-        o->direction=-o->direction;
+    if(dt<=0)return;
+    dt=fminf(.075f,dt);
+    o->elapsed=fminf(1,o->elapsed+dt/.8f);
+    float t=o->elapsed*o->elapsed*(3-2*o->elapsed);
+    float pitch=o->entry_pitch+(.22f-o->entry_pitch)*t;
+    Point arm=add(o->view.eye,o->pivot,-1);
+    float previous=sqrtf(dot(arm,arm));
+    float old_pitch=atan2f(arm.y,hypotf(arm.x,arm.z));
+    if(o->orbiting)pitch=old_pitch+fmaxf(-2*dt,fminf(2*dt,pitch-old_pitch));
+    if(previous<.65f)previous=1.15f;
+    float radius=previous+(o->radius-previous)*(1-expf(-4*dt));
+    // Check slightly ahead only a few times per second. Brake into a turn
+    // before a corner forces a large zoom, but follow gentle changes in radius.
+    o->lookahead-=dt;
+    if(o->lookahead<=0 && o->orbiting){
+        Camera ahead=pause_view(o,o->angle+.09f*o->direction,pitch,radius,t,trace);
+        if(ahead.distance<fminf(previous-.04f,1.55f) || ahead.distance<previous-.28f)
+            o->direction=-o->direction;
+        o->lookahead=.14f;
     }
+    float target=.20f*o->direction,accel=.75f*dt;
+    o->speed+=fmaxf(-accel,fminf(accel,target-o->speed));
+    float angle=o->angle+o->speed*dt;
+    Camera next=pause_view(o,angle,pitch,radius,t,trace);
+    // A zoomed view may have a wall directly behind the player. There is
+    // no usable orbit to retain yet, so start on the nearest clear side.
+    if(!o->orbiting && next.distance<.65f && dot(arm,arm)<.65f*.65f){
+        static const int sides[]={1,-1,2,-2,3,-3,4};
+        for(unsigned i=0;i<sizeof sides/sizeof sides[0];i++){
+            float side=angle+sides[i]*.78539816f;
+            Camera candidate=pause_view(o,side,pitch,radius,1,trace);
+            if(candidate.distance<.65f)continue;
+            angle=side;next=candidate;o->entry_forward=next.forward;break;
+        }
+    }
+    float minimum=o->orbiting?fmaxf(.65f,previous-1.6f*dt):.65f;
+    // At a low ceiling or railing, keep moving around Max at the last
+    // safe elevation. The pitch can settle again once the obstruction clears.
+    if(next.distance<minimum && o->orbiting && fabsf(pitch-old_pitch)>.0001f)
+        next=pause_view(o,angle,old_pitch,radius,t,trace);
+    // A thin jamb can fall between lookahead samples. Hold the last clear
+    // view and ease away instead of cutting through the jamb or through Max.
+    if(next.distance<minimum){
+        if(o->speed!=0)o->direction=o->speed>0?-1:1;
+        o->speed=0;o->lookahead=.35f;
+        return;
+    }
+    o->angle=angle;o->view=next;o->orbiting=true;
 }
 void scene_camera(Camera *c,const Player *p,float dt){
     scene_camera_sweep(c,p,dt,scene_trace);
+}
+// Probe through the clearance margin so a wall entering the end of the
+// arm shortens it continuously. Return the usable fraction of this ray.
+static float follow_clear(Point pivot,Point arm,Point right,Point up,CameraTrace trace){
+    float len2=dot(arm,arm);
+    Point probe=add(arm,arm,.10f/sqrtf(len2));
+    Point clear=sweep(pivot,probe,right,up,trace);
+    return fminf(1,dot(clear,arm)/len2);
 }
 void scene_camera_sweep(Camera *c,const Player *p,float dt,CameraTrace camera_trace) {
     float s=sinf(p->yaw),co=cosf(p->yaw),cp=cosf(p->pitch),sp=sinf(p->pitch);
     Point forward={s*cp,sp,co*cp},right={co,0,-s},up=cross(forward,right);
     Point pivot=p->position;
     pivot.y+=p->crouched?.91f:1.42f;
+    // Rotate with the input immediately. Only filter height and recovery
+    // from obstacles, in camera space, so turning cannot cut across Max.
+    bool track=c->following && dt>0 && fabsf(pivot.y-c->follow_y)<1;
+    float retain=track?expf(-13.f*dt):0;
+    float lag=track?fmaxf(-.42f,fminf(.42f,(c->follow_y-pivot.y)*retain)):0;
+    c->follow_y=pivot.y+lag;
     Point centered=add(add((Point){0},forward,-2.25f),up,.15f);
-    Point boom=add(centered,right,.62f);
-    Point wanted=sweep(pivot,boom,right,up,camera_trace);
-    bool center_clear=false;
-    // When a door leaf or jamb brushes the shoulder, first try sliding inward.
-    // Retract toward the player only when the central sightline is blocked too.
-    if(dot(wanted,forward)>-1.95f){
-        Point clear=sweep(pivot,centered,right,up,camera_trace);
-        if(dot(clear,forward)<dot(wanted,forward)-.18f){wanted=clear;center_clear=true;}
+    Point target=add(add(add(pivot,centered,1),right,.62f),forward,8);
+    centered.y+=lag;
+    float side=.62f;
+    float clear=follow_clear(pivot,add(centered,right,side),right,up,camera_trace);
+    // Keep the central view as long as a jamb blocks the shoulder. Testing
+    // the full arm first avoids repeatedly drifting into the same obstruction.
+    if(clear<.87f){
+        float middle=follow_clear(pivot,centered,right,up,camera_trace);
+        if(middle>clear+.08f){side=0;clear=middle;}
     }
-    if (dt>0 && c->distance>.001f) {
-        float blend=fminf(1,dt*12);
-        Point next=add(c->offset,add(wanted,c->offset,-1),blend);
-        // A shorter arm along the same ray is already covered by the five collision probes.
-        Point turn=cross(boom,next);
-        if(dot(turn,turn)<1.e-10f && dot(next,boom)>=0){
-            if(dot(next,next)<dot(wanted,wanted))wanted=next;
-        }else{
-            Point safe=sweep(pivot,next,right,up,camera_trace);
-            // A blend that still intersects the jamb would lurch forward for
-            // one frame. Take the verified central arm as soon as it is clear.
-            if(!center_clear || dot(safe,forward)<=dot(wanted,forward)+.05f)wanted=safe;
+    if(track && side>c->side+.001f){
+        float next=side+(c->side-side)*retain;
+        float safe=follow_clear(pivot,add(centered,right,next),right,up,camera_trace);
+        if(safe+.08f<clear){
+            float middle=follow_clear(pivot,centered,right,up,camera_trace);
+            if(middle>safe+.08f){next=0;safe=middle;}
         }
+        side=next;clear=safe;
     }
-    c->offset=wanted;
-    c->distance=sqrtf(dot(wanted,wanted));
-    c->eye=add(pivot,wanted,1);
-    // Keep the reticle on the original line of sight when the camera arm retracts.
-    Point target=add(add(pivot,boom,1),forward,8);
+    c->side=side;
+    c->reach=track && clear>c->reach?clear+(c->reach-clear)*retain:clear;
+    c->following=true;
+    Point arm=add(centered,right,side);
+    c->distance=sqrtf(dot(arm,arm))*c->reach;
+    c->eye=add(pivot,arm,c->reach);
+    // The reticle keeps its original sight line while the eye moves.
     c->forward=unit(add(target,c->eye,-1));
     c->right=unit(cross((Point){0,1,0},c->forward));
     c->up=cross(c->forward,c->right);
@@ -293,6 +447,7 @@ void scene_camera_converge(Camera *c,const Player *p,float distance,float weight
     c->up=cross(c->forward,c->right);
 }
 void scene_scope(Camera *c,const Player *p) {
+    c->following=false;
     float s=sinf(p->yaw),co=cosf(p->yaw),cp=cosf(p->pitch);
     c->eye=p->position;
     c->eye.y+=p->crouched?.99f:1.52f;
@@ -469,13 +624,17 @@ static bool try_step_lift(Player *body,float x,float z,bool airborne,bool *playe
     float floor_y=-INFINITY,edge_floor=-INFINITY;bool blocked=false;
     float lo_x=fminf(x,p->x)-.22f,hi_x=fmaxf(x,p->x)+.22f;
     float lo_z=fminf(z,p->z)-.22f,hi_z=fmaxf(z,p->z)+.22f;
-    for (unsigned group=0;group<block_count;group++) {
+    LocalSet *near=local_blocks((Point){lo_x,p->y-SCENE_STEP_DOWN-.01f,lo_z},(Point){hi_x,p->y+1.7f,hi_z});
+    for (unsigned k=0,total=near?near->count:block_count;k<total;k++) {
+      unsigned group=near?near->ids[k]:k;
       const Bounds bnd=blocks[group];
       if (hi_x<bnd.low.x || lo_x>bnd.high.x || hi_z<bnd.low.z || lo_z>bnd.high.z ||
           p->y+1.7f<bnd.low.y || p->y-SCENE_STEP_DOWN-.01f>bnd.high.y) continue;
       unsigned end=(group+1)*BLOCK_SIZE;
       if (end>triangle_count) end=triangle_count;
-      for (unsigned i=group*BLOCK_SIZE;i<end;i++) {
+      unsigned bits=local_face_mask(near,k,group);
+      for (unsigned i=group*BLOCK_SIZE;bits && i<end;i++,bits>>=1) {
+        if(!(bits&1))continue;
         if(masks && !(masks[i]&SCENE_BODY)) continue;
         const Triangle *t=&triangles[i];
         const Point a=t->a,b=t->b,c=t->c;
@@ -611,6 +770,22 @@ void scene_move_npc_airborne(Player *p,Jump *j,float dx,float dz,float dt,float 
     body_contact_count=0;
     airborne_step(p,j,dx,dz,dt,gravity,room,remote_trace);
     body_contact_count=0;
+}
+void scene_move_corpse(Player *p,Jump *j,HorizontalVelocity *air,Point inherited,float dt,float gravity,
+                       unsigned room,RoomBodyTrace remote_trace){
+    if(!j->airborne){
+        // No walking step-down or takeoff impulse. A deck can disappear just
+        // above another floor, and a corpse must settle on that floor.
+        RoomBodyTrace trace=remote_trace?remote_trace:local_body_trace;
+        Point from=p->position;from.y+=.12f;Hit hit;
+        if(trace(room,from,(Point){0,-1,0},.14f,&hit) && hit.normal.y>.62f){
+            p->position.y=hit.point.y;
+            return;
+        }
+        *j=(Jump){.velocity=inherited.y,.airborne=true};
+        *air=(HorizontalVelocity){inherited.x,inherited.z};
+    }
+    scene_move_npc_airborne(p,j,air->x*dt,air->z*dt,dt,gravity,room,remote_trace);
 }
 void scene_move_gravity(Player *p,Jump *j,float dx,float dz,float dt,bool takeoff,float gravity,float launch){
     body_contact_count=0;

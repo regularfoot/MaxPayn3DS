@@ -135,6 +135,27 @@ def verify(source, assets, jobs):
         subprocess.run([runner,assets,'p1_l3b-1',folder/'p1_l3b-1.route','--cinematic-weapon'],
                        check=True,capture_output=True,timeout=120)
         print('The cinematic double selects the matching grip after a transfer and when resuming an old checkpoint')
+        subprocess.run([runner,assets,'p2_l3-1',folder/'p2_l3-1.route','--restaurant'],
+                       check=True,capture_output=True,timeout=120)
+        print('Restaurant approach, old checkpoint recovery, swing doors and one-way closure verified')
+        for stage in ('p2_l3-1','p2_l3-2'):
+            subprocess.run([runner,assets,stage,folder/(stage+'.route'),'--fire-meshes'],
+                           check=True,capture_output=True,timeout=120)
+        print('Only Max advances the fire at the three mesh crossings on both restaurant maps')
+        for stage,mode in (('p2_l3-1','--door-edges'),('p2_l3-1','--door-back'),
+                           ('p1_l5-1','--door-front'),('p1_l5-1','--door-back')):
+            subprocess.run([runner,assets,stage,folder/(stage+'.route'),mode],
+                           check=True,capture_output=True,timeout=120)
+        print('Swing doors open away from Max at handles and hinges, across rooms and within one room')
+        subprocess.run([runner,assets,'p2_l4-3',folder/'p2_l4-3.route','--manor-door'],
+                       check=True,capture_output=True,timeout=120)
+        print('Manor door script opens both exits after the forced update expires (simulated projectile contacts)')
+        subprocess.run([runner,assets,'p2_l3-2',folder/'p2_l3-2.route','--service-shaft'],
+                       check=True,capture_output=True,timeout=120)
+        print('Service shaft script reveals its detector in flight and swaps the door on impact')
+        subprocess.run([runner,assets,'p2_l2b-1',folder/'p2_l2b-1.route','--crane-awareness'],
+                       check=True,capture_output=True,timeout=120)
+        print('Crane snipers wait for perception; their authored activation still selects the firing position')
     print(f'{len(stages)} campaign transitions verified')
 
 

@@ -2,6 +2,7 @@
 #include "animation_state.h"
 #include "dodge_animation.h"
 #include "weapon_timing.h"
+#include "npc_ai.h"
 #include "campaign_file.h"
 #include "campaign.h"
 #include "game_rules.h"
@@ -353,8 +354,12 @@ static void remember_ground(GroundAnchor *anchor,const Player *p){
 // Input, falling and moving platforms must transfer the same gameplay state.
 static bool transfer_player(Player *p,Jump *jump,Camera *camera,Point *fall_reference,
                             unsigned *physics_room,unsigned slot,bool settle,u64 *previous){
-    CampaignExit exit=*campaign_exit(slot);campaign_cross(p,&exit);
-    camera->offset=campaign_transform(&exit,camera->offset,true);
+    CampaignExit exit=*campaign_exit(slot);
+    if(camera->following){
+        Point anchor=p->position;anchor.y=camera->follow_y;
+        camera->follow_y=campaign_transform(&exit,anchor,false).y;
+    }
+    campaign_cross(p,&exit);
     HorizontalVelocity air=visuals[0].air_velocity;
     Point relative=campaign_transform(&exit,(Point){air.x,0,air.z},true);
     visuals[0].air_velocity=(HorizontalVelocity){relative.x,relative.z};
@@ -405,10 +410,12 @@ static bool death_camera(void){
            director.path.owner>0 && director.path.owner<director.count &&
            director.state[director.path.owner].dead && (director.def[director.path.owner].flags&4);
 }
-static Point death_camera_pivot(void){
-    Point pivot=director.state[director.path.owner].position;
-    pivot.y+=.60f;
-    return pivot;
+static Point death_camera_pivot(Point feet,float elapsed,float duration){
+    // Frame the standing torso first, then lower the sightline as the body
+    // settles. Follow the pose clock even when the camera runs in real time.
+    float fall=fminf(1,elapsed/fmaxf(.1f,.75f*duration));
+    feet.y+=1.02f-.59f*fall*fall*(3-2*fall);
+    return feet;
 }
 static bool local_cast(const Player *player,const Camera *camera,const Point *subject,Enemy render[],unsigned *count) {
     Point pivot=player->position;pivot.y+=player->crouched?.91f:1.42f;
@@ -472,12 +479,14 @@ typedef struct {
     unsigned owner,room;int gun,side;bool launched,settled;
 } Casing;
 static Casing casings[24];
+static PlatformContact casing_support[24];
 static unsigned next_case;
 static void eject_cases(unsigned owner,int gun,bool reload,unsigned count,int side){
     if(gun<0 || !case_events[gun].mesh || case_events[gun].reload!=reload)return;
     if(campaign_first_view(director.state[owner].room)==255)return;
     for(unsigned i=0;i<count;i++){
         unsigned index=next_case++%(sizeof casings/sizeof *casings);
+        casing_support[index].prop=-1;
         casings[index]=(Casing){.owner=owner,.gun=gun,.delay=case_events[gun].delay,.life=4,
             .side=side,.spin=(float)(index%5+8)};
     }
@@ -486,6 +495,7 @@ static void tick_casings(float dt){
     for(unsigned i=0;i<sizeof casings/sizeof *casings;i++){
         Casing *b=casings+i;if(b->life<=0)continue;
         if(!b->launched){
+            if(director.state[0].dead){b->life=0;continue;}
             b->delay-=dt;if(b->delay>0)continue;
             EntityState *e=director.state+b->owner;
             if(!e->enabled || e->dead || campaign_first_view(e->room)==255){b->life=0;continue;}
@@ -497,19 +507,52 @@ static void tick_casings(float dt){
             if(b->gun==SAWED){right=(i%2?.12f:-.12f);up=.8f;forward=-.6f;}
             if(b->gun==M79){right=up=0;forward=-1;}
             b->velocity=(Point){event->speed*(right*cs+forward*sn),event->speed*up,event->speed*(forward*cs-right*sn)};
-            Hit ground;int prop;
-            b->floor=campaign_ray_wall(b->room,b->position,(Point){0,-1,0},4,&ground,&prop)?ground.point.y+.012f:e->position.y+.012f;
             b->launched=true;
         }
         b->life-=dt;if(b->settled)continue;
         b->velocity.y-=9.81f*dt;
+        Point before=b->position;
         b->position.x+=b->velocity.x*dt;b->position.y+=b->velocity.y*dt;b->position.z+=b->velocity.z*dt;
+        CampaignExit exit;
+        if(campaign_actor_exit(b->room,before,b->position,&exit)){
+            before=campaign_transform(&exit,before,false);
+            b->position=campaign_transform(&exit,b->position,false);
+            b->velocity=campaign_transform(&exit,b->velocity,true);b->room=exit.room;
+        }
+        Point above=b->position;above.y=fmaxf(before.y,b->position.y)+.02f;Hit floor;int prop;
+        b->floor=campaign_floor_trace(b->room,above,above.y-b->position.y+.03f,&floor,&prop)?floor.point.y+.012f:-INFINITY;
         if(b->position.y<=b->floor){
             b->position.y=b->floor;
             if(b->velocity.y< -2.5f){
                 b->velocity.y*=-.26f;b->velocity.x*=.38f;b->velocity.z*=.38f;
-                if(director.state[b->owner].room==b->room)bank_scene_sound(b->owner,"projectiles","casehit_generic",b->position,false,true);
-            }else b->settled=true;
+                if(!director.state[0].dead && director.state[b->owner].room==b->room)bank_scene_sound(b->owner,"projectiles","casehit_generic",b->position,false,true);
+            }else {b->settled=true;b->velocity=(Point){0};}
+        }
+    }
+}
+static void capture_casing_supports(void){
+    for(unsigned i=0;i<sizeof casings/sizeof *casings;i++){
+        Casing *b=casings+i;
+        int previous=casing_support[i].prop;casing_support[i]=(PlatformContact){.prop=-1};
+        if(b->life<=0 || !b->settled)continue;
+        casing_support[i]=campaign_actor_support(b->room,b->position);
+        if(previous>=0 && casing_support[i].prop<0){
+            Point from=b->position;from.y+=.15f;Hit floor;int prop;
+            if(!campaign_floor_trace(b->room,from,.30f,&floor,&prop))b->settled=false;
+        }
+    }
+}
+static void ride_casings(float dt){
+    for(unsigned i=0;i<sizeof casings/sizeof *casings;i++){
+        Casing *b=casings+i;PlatformContact c=casing_support[i];
+        if(b->life<=0 || !b->settled || c.prop<0)continue;
+        const CampaignProp *support=campaign_props+c.prop;
+        if(support->hidden || !support->solid || (support->collision_mask && !(support->collision_mask&SCENE_BODY))){b->settled=false;continue;}
+        Point before=b->position;campaign_ride(c,&b->position);CampaignExit exit;
+        if(dt>0)b->velocity=(Point){(b->position.x-before.x)/dt,(b->position.y-before.y)/dt,(b->position.z-before.z)/dt};
+        if(campaign_actor_exit(b->room,before,b->position,&exit)){
+            b->position=campaign_transform(&exit,b->position,false);
+            b->velocity=campaign_transform(&exit,b->velocity,true);b->room=exit.room;
         }
     }
 }
@@ -717,6 +760,11 @@ static unsigned variant(unsigned skin,const char *action,bool heavy,bool wounded
     if(!clip && heavy){snprintf(key,sizeof key,"2_%s",action);clip=pose_motion_action(skin,key);}
     return clip?clip:pose_motion_action(skin,action);
 }
+static unsigned equipment_clip(unsigned skin,const char *weapon,unsigned index){
+    static const char *const action[]={"shoot","shootlow","shoothigh","reload"};
+    char key[64];snprintf(key,sizeof key,"%s%s",action[index],weapon);
+    return pose_motion_action(skin,key);
+}
 static void configure_motion(MotionStyle *s,unsigned id,int gun){
     const EntityState *e=director.state+id;
     bool wounded=e->wounded || e->force_wounded;
@@ -747,12 +795,8 @@ static void configure_motion(MotionStyle *s,unsigned id,int gun){
     s->medicine=pose_motion_action(s->skin,"shootpainkiller");
     s->scope=pose_motion_action(s->skin,"modeswitchsniper");
     s->holster=variant(s->skin,"holsterweapon",outgoing>=0 && pose_bank_two_handed(guns[outgoing].id),wounded);
-    const char *const direction[]={"shoot","shootlow","shoothigh"};
-    for(unsigned i=0;i<3;i++){
-        char key[64];snprintf(key,sizeof key,"%s%s",direction[i],weapon);
-        s->shots[i]=pose_motion_action(s->skin,key);
-    }
-    char key[64];snprintf(key,sizeof key,"reload%s",weapon);s->reload=pose_motion_action(s->skin,key);
+    for(unsigned i=0;i<3;i++)s->shots[i]=equipment_clip(s->skin,weapon,i);
+    s->reload=equipment_clip(s->skin,weapon,3);
     s->land=variant(s->skin,"land",heavy,wounded);s->use=variant(s->skin,"use",heavy,wounded);
     s->hit=variant(s->skin,"getdamage",heavy,wounded);s->crouch_hit=variant(s->skin,"getdamagecrouched",heavy,wounded);
     s->draw=variant(s->skin,"getweapon",heavy,wounded);
@@ -1159,11 +1203,7 @@ static bool preload_stage_models(void){
     if(!pose_bank_preload_player(player_skin))return false;
     pose_bank_preload(director.state[0].custom_pose);
     if(inventory.equipped>=0){
-        const char *const attack[]={"shoot","shootlow","shoothigh","reload"};
-        for(unsigned i=0;i<4;i++){
-            char key[64];snprintf(key,sizeof key,"%s%s",attack[i],guns[inventory.equipped].id);
-            pose_bank_preload(pose_motion_action(player_skin,key));
-        }
+        for(unsigned i=0;i<4;i++)pose_bank_preload(equipment_clip(player_skin,guns[inventory.equipped].id,i));
     }
     for(unsigned i=0;i<director.count;i++){
         const EntityDef *d=director.def+i;const char *name=director_text(d->model);
@@ -1191,6 +1231,51 @@ static int visible_weapon(unsigned instance){
         return styles[id].holstering?styles[id].old_gun:styles[id].gun;
     return held_weapon(instance);
 }
+static bool prepare_visible_drops(void){
+    for(unsigned i=0;i<PROJECTILE_LIMIT;i++) {
+        if(!campaign_projectiles[i].active || campaign_first_view(campaign_projectiles[i].room)==255)continue;
+        bool pickup=false;const char *name=combat_mesh(campaign_projectiles+i,&pickup);
+        if(name && !item_mesh_load(projectile_folder(name,pickup),name)) return false;
+    }
+    return true;
+}
+// A saved encounter can resume in the middle of a door opening. Warm Max's
+// room first, then the nearby rooms even if the door has not yet opened.
+static bool warm_restored_models(void){
+    if(!prepare_visible_drops())return false;
+    unsigned budget=3;
+    for(unsigned pass=0;pass<2;pass++)for(unsigned i=1;i<director.count;i++){
+        const EntityState *e=director.state+i;
+        bool neighbour=e->room!=campaign_room_id();
+        if(neighbour!=(pass==1) || !(director.def[i].flags&4) || !e->enabled || campaign_first_view(e->room)==255)continue;
+        const char *skin=director_text(director.def[i].model);
+        if(!strcmp(skin,"rat") || !strcmp(skin,"invisible"))continue;
+        if(!actor_warm_nearby(skin,e->dead || visuals[i].face,&budget))return false;
+    }
+    return true;
+}
+// Cover the first interpolation and simultaneous aim layers before returning
+// control. Bound extra reads on crowded maps, prioritizing current poses.
+static void warm_nearby_poses(void){
+    unsigned budget=24;
+    for(unsigned pass=0;pass<2 && budget;pass++)for(unsigned i=0;i<director.count && budget;i++){
+        const EntityState *e=director.state+i;
+        if(i && (!(director.def[i].flags&4) || !e->enabled || campaign_first_view(e->room)==255))continue;
+        const MotionStyle *s=styles+i;
+        if(!pass){
+            pose_bank_warm(e->custom_pose,e->pose_seconds,2,&budget);
+            if(s->timeline.active)for(unsigned j=0;j<2;j++){
+                const AnimationEvaluation *sample=s->timeline.sample+j;
+                pose_bank_warm(sample->clip,sample->time,2,&budget);
+            }
+        }else if(i && !e->dead){
+            int gun=find_gun(director_text(e->weapon));
+            if(gun<0)continue;
+            unsigned skin=pose_bank_skin(director_text(director.def[i].model));
+            for(unsigned j=0;j<4;j++)pose_bank_warm(equipment_clip(skin,guns[gun].id,j),0,12,&budget);
+        }
+    }
+}
 static bool prepare_models(unsigned count) {
     for(unsigned i=0;i<=count;i++) {
         unsigned id=i?actor_ids[i-1]:0;
@@ -1200,12 +1285,7 @@ static bool prepare_models(unsigned count) {
         if(gun>=0 && !item_mesh_load("weapons",weapon_mesh(gun))) return false;
         if(next!=gun && next>=0 && !item_mesh_load("weapons",weapon_mesh(next))) return false;
     }
-    for(unsigned i=0;i<PROJECTILE_LIMIT;i++) {
-        if(!campaign_projectiles[i].active || campaign_first_view(campaign_projectiles[i].room)==255)continue;
-        bool pickup=false;const char *name=combat_mesh(campaign_projectiles+i,&pickup);
-        if(name && !item_mesh_load(projectile_folder(name,pickup),name)) return false;
-    }
-    return true;
+    return prepare_visible_drops();
 }
 typedef struct {
     const Player *player;
@@ -1380,6 +1460,53 @@ static bool cross_actor(unsigned id,Point from,Point *feet){
     visuals[id].air_velocity=(HorizontalVelocity){next.x,next.z};
     return true;
 }
+// During gameplay Max uses the interactive room crossing path. During the
+// death camera he travels like the rest of the cast, without firing triggers.
+static void capture_supports(unsigned first){
+    for(unsigned i=first;i<director.count;i++) {
+        EntityState *e=director.state+i;platforms[i].prop=-1;
+        if((!i || ((director.def[i].flags&4) && e->enabled)) && !visuals[i].jump.airborne)
+            platforms[i]=campaign_actor_support(e->room,e->position);
+    }
+    combat_capture_supports();capture_casing_supports();
+}
+static void ride_supports(unsigned first,float dt){
+    for(unsigned i=first;i<director.count;i++) {
+        EntityState *e=director.state+i;
+        Point before_ride=e->position;
+        int prop=platforms[i].prop;
+        if(prop>=0){
+            const CampaignProp *support=campaign_props+prop;
+            if(support->hidden || !support->solid || (support->collision_mask && !(support->collision_mask&SCENE_BODY)))
+                platforms[i].prop=-1;
+        }
+        campaign_ride(platforms[i],&e->position);
+        Point ride={e->position.x-before_ride.x,e->position.y-before_ride.y,e->position.z-before_ride.z};
+        NavAgent *path=paths+i;
+        bool moved=fabsf(ride.x)+fabsf(ride.y)+fabsf(ride.z)>.0001f;
+        path->released=(path->riding || prop>=0) && platforms[i].prop<0 && !visuals[i].jump.airborne;
+        // Remember a stationary support too, so removal after a stop still
+        // releases living actors and corpses into the ordinary fall path.
+        path->riding=platforms[i].prop>=0;
+        if(moved && dt>0){
+            path->platform_velocity=(Point){ride.x/dt,ride.y/dt,ride.z/dt};
+            cross_actor(i,before_ride,&e->position);
+        }else if(!path->released)path->platform_velocity=(Point){0};
+    }
+    combat_ride_supports(dt);ride_casings(dt);
+}
+static void move_corpse(unsigned id,Player *body,float dt){
+    EntityState *e=director.state+id;ActorExtra *extra=visuals+id;
+    NavAgent *path=paths+id;
+    body->position=e->position;body->yaw=e->yaw;
+    // Keep authored corpse poses in place until their support disappears.
+    // Max can also die over a gap before his first airborne gameplay tick.
+    if(!extra->jump.airborne && (path->riding || (id && !path->released)))return;
+    scene_move_corpse(body,&extra->jump,&extra->air_velocity,path->released?path->platform_velocity:(Point){0},
+                      dt,game_gravity(),e->room,e->room==campaign_room_id()?NULL:remote_body_trace);
+    if(cross_actor(id,e->position,&body->position))body->yaw=e->yaw;
+    e->position=body->position;
+}
 static void simulate_actors(Player *p,float dt) {
     for(unsigned i=1;i<director.count;i++) {
         const EntityDef *d=director.def+i;EntityState *st=director.state+i;
@@ -1393,7 +1520,17 @@ static void simulate_actors(Player *p,float dt) {
         actor->unarmed=gun<0;actor->animation.weapon=gun<0?BERETTA:guns[gun].pose;
         actor->animation.scripted=0;
         ActorExtra *extra=visuals+i;
-        bool dodging=!st->dead && extra->dodge_remaining>0;
+        if(st->dead){
+            move_corpse(i,&actor->body,dt);
+            if(!st->loot_collected && combat_has_weapon_drops()){
+                Point hand=gun>=0?actor_attachment(&actor->body,&actor->animation,true):st->position;
+                Point facing={sinf(st->yaw),0,cosf(st->yaw)};
+                combat_drop_on_death(i,gun>=0?guns[gun].id:"",hand,facing);
+            }
+            actor->animation.action=IDLE;actor_step(&actor->animation,FALL,1,dt);
+            actor->animation.scripted=st->custom_pose;actor->animation.script_time=st->pose_seconds;continue;
+        }
+        bool dodging=extra->dodge_remaining>0;
         bool local=st->room==campaign_room_id();
         if(!dodging && paths[i].released && !extra->jump.airborne){
             Point above=st->position;above.y+=.321f;Hit floor;
@@ -1410,15 +1547,6 @@ static void simulate_actors(Player *p,float dt) {
                 actor->body.yaw=st->yaw;local=st->room==campaign_room_id();
             }
             st->position=actor->body.position;
-        }
-        if(st->dead){
-            if(!st->loot_collected && combat_has_weapon_drops()){
-                Point hand=gun>=0?actor_attachment(&actor->body,&actor->animation,true):st->position;
-                Point facing={sinf(st->yaw),0,cosf(st->yaw)};
-                combat_drop_on_death(i,gun>=0?guns[gun].id:"",hand,facing);
-            }
-            actor->animation.action=IDLE;actor_step(&actor->animation,FALL,1,dt);
-            actor->animation.scripted=st->custom_pose;actor->animation.script_time=st->pose_seconds;continue;
         }
         configure_motion(styles+i,i,gun);
         const SkinRules *rules=styles[i].rules;
@@ -1469,8 +1597,7 @@ static void simulate_actors(Player *p,float dt) {
         // Older saves can contain the hostility acquired before this check.
         bool awaiting_target=combat_waits_for_target(i);
         if(awaiting_target)st->hostile=false;
-        bool watching=!awaiting_target && (!strcmp(ai,"idleuntilenemyseen") ||
-            (!*ai && gun>=0 && strncmp(director_text(d->model),"enemy_max",9)));
+        bool watching=!awaiting_target && npc_waits_for_sight(ai,director_text(d->model),gun>=0);
         if(!st->hostile && director.controls && (watching || remote)){
             bool noticed=false;
             if(!remote || campaign_first_view(st->room)!=255){
@@ -1550,8 +1677,11 @@ static void simulate_actors(Player *p,float dt) {
         if(moving)actor->body.crouched=false;
         actor->body.position=st->position;actor->body.yaw=st->yaw;
         EntityState *target=director.state+victim;
+        // A script can stage an encounter entirely behind a closed door.
+        // Its explicit target survives ForceUpdate expiry and checkpoint loads.
+        bool scripted_pair=victim && st->aim==victim;
         bool engaging=!awaiting_target && st->enabled && (dodging?extra->shoot_dodge:st->hostile) && target->enabled && !target->dead &&
-            (st->room==campaign_room_id() || target->room==campaign_room_id()) &&
+            (scripted_pair || st->room==campaign_room_id() || target->room==campaign_room_id()) &&
             (director.controls || st->aim<director.count || st->target<director.count);
         bool throwable=gun==GRENADE || gun==MOLOTOV;
         MotionStyle *style=styles+i;
@@ -1571,21 +1701,30 @@ static void simulate_actors(Player *p,float dt) {
         if(engaging) {
             Point eye=st->position;eye.y+=styles[i].rat?.13f:actor->body.crouched?.91f:1.35f;
             Point aim_at=target->position,forward;
-            aim_at.y+=styles[victim].rat?.13f:(victim?actors[victim].body.crouched:p->crouched)?.91f:1.35f;
+            // Invisible scene markers are much shorter than standing actors.
+            const Combatant *marker=scripted_pair && director.by_actor &&
+                !strcmp(director_text(director.def[victim].model),"invisible")?director.by_actor[victim]:NULL;
+            aim_at.y+=marker?(marker->bottom+marker->top)*.5f:
+                styles[victim].rat?.13f:(victim?actors[victim].body.crouched:p->crouched)?.91f:1.35f;
             bool visible=combat_sight(st->room,eye,target->room,aim_at,melee?1.65f:(rules?rules->visual_radius:20.f),false,&forward);
-            if(!visible && st->room==target->room){
+            // Only directed scenes may keep facing an obscured actor. Normal
+            // combat must not follow Max's exact position behind a wall.
+            bool directed=st->room==target->room && (!director.controls || (victim && st->aim==victim));
+            if(!visible && directed){
                 float dx=aim_at.x-eye.x,dz=aim_at.z-eye.z;
                 forward=(Point){dx,aim_at.y-eye.y,dz};
             }
             bool aligned=false;
-            if(visible || st->room==target->room){
+            if(visible || directed){
                 const float radians=.01745329252f;
                 float delta=remainderf(atan2f(forward.x,forward.z)-previous_yaw,6.2831853f);
-                float rate=rules?(fabsf(delta)<rules->aim_cone*radians?rules->aim_speed:rules->turn_speed)*radians:6.f;
-                float step=fmaxf(-rate*dt,fminf(rate*dt,delta));
+                float step=rules?npc_yaw_step(delta,rules->aim_cone*radians,rules->turn_speed*radians,rules->aim_speed*radians,dt)
+                                :fmaxf(-6.f*dt,fminf(6.f*dt,delta));
                 actor->body.yaw=st->yaw=previous_yaw+step;
-                actor->body.pitch=atan2f(forward.y,hypotf(forward.x,forward.z));
-                aligned=fabsf(delta-step)<=(rules?rules->shooting_cone*radians:1.f);
+                float pitch=atan2f(forward.y,hypotf(forward.x,forward.z));
+                actor->body.pitch=npc_aim_pitch(actor->body.pitch,pitch,rules?rules->pitch_speed:30.f,dt);
+                float cone=rules?rules->shooting_cone*radians:1.f;
+                aligned=fabsf(delta-step)<=cone && fabsf(pitch-actor->body.pitch)<=cone;
             }
             if(visible && !actor->sees)actor->attack=fmaxf(actor->attack,rules?rules->reaction_time:0.f);
             actor->sees=visible;
@@ -1930,6 +2069,7 @@ static bool restore_state(const SaveHeader *h,const Checkpoint *c,Player *p,Jump
     // Retail scripts only grant the player infinite ammo for the bat and pipe.
     // Older saves recorded a single flag even when a different weapon was drawn.
     if(c->version<9)inventory.infinite_ammo=0;
+    director_repair_fire_checkpoint();
     director_restore_poses();
     // Repair an already saved failed stunt only when its protected story actor
     // is below every floor in its room. Do not snap live cinematic jumps or
@@ -1985,6 +2125,8 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
     motion_effects=&fx;motion_player=&p;motion_camera=&camera;motion_player_animation=&anim;motion_jump=&jump;pending_jump=0;dodge_scale=dodge_target=1;dodge_fade=0;dodge_block=false;reticle_visible=true;
     controlled_scale=1;music_mix=1;heartbeat=0;camera_pose_offset=0;
     float cooldown=0,death_time=0;
+    DeathCamera death_orbit={0};
+    unsigned death_owner=DIRECTOR_NONE;
     unsigned count=0,frames=0,rendered_zoom=1;
     if(saved && !restore_state(header,saved,&p,&jump,&anim,&cooldown)) goto done;
     if(saved && saved->version<11)for(unsigned i=0;i<director.count;i++){
@@ -2024,8 +2166,9 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
     // Optional weapon tails must not evict the budget for steps or opening props.
     preload_weapon_sounds(false);
     ui_loading_progress(90);
-    if(!preload_stage_models() || !async_save_open())goto done;
+    if(!preload_stage_models() || (saved && !warm_restored_models()) || !async_save_open())goto done;
     pose_bank_prepare_cache();
+    warm_nearby_poses();
     if(log_file){
         PoseCacheStats cache=pose_bank_cache_stats();
         fprintf(log_file,"LOAD pose_cache pages=%u frames=%u bytes=%lu linear_free=%lu\n",
@@ -2098,6 +2241,7 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
             if(!(ok=enter(view_room))) break;
             previous+=svcGetSystemTick()-load_start;
             camera=(Camera){0};
+            death_orbit=(DeathCamera){0};
         }
         if(physics_room!=player->room){
             physics_room=player->room;jump=(Jump){0};fall_reference=player->position;
@@ -2128,7 +2272,10 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
             finish_autosave();bank_pause(true);
             bool can_save=!player->dead && (!game_save_limit() || game_run.saves<game_save_limit());
             CampaignPause pause={.player=&p,.animation=&anim,.effects=&fx,.entry=camera,.zoom=rendered_zoom};
-            scene_pause_begin(&pause.orbit,&camera,&p);
+            // Keep a frozen dive in frame when the torso is below standing height.
+            Player subject=p;
+            subject.position.y+=fmaxf(-.5f,camera_pose_offset);
+            scene_pause_begin(&pause.orbit,&camera,&subject);
             UiChoice choice=player_input?ui_pause_menu(can_save,pause_frame,&pause):ui_menu(true,can_save);
             if(choice==UI_ANIMATIONS){room_animation_gallery();choice=UI_RESUME;}
             if(choice==UI_JOURNAL){
@@ -2152,8 +2299,10 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
         }
         if(player->dead){
             if(!death_time){
+                death_orbit=(DeathCamera){0};
+                death_owner=0;
                 hud_dirty=true;camera=(Camera){0};inventory.slow=false;bank_time_scale(1);
-                pending_jump=0;director.can_use=false;
+                pending_jump=0;director.can_use=false;visuals[0].jump=jump;
             }
             if(hud_dirty || hud_loading!=(anim.action==RELOAD)) hud(anim.action==RELOAD);
             if(down&KEY_A){retry_deaths=game_run.deaths+1;director.reload=true;continue;}
@@ -2162,20 +2311,44 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
             u64 tick=svcGetSystemTick();
             float step=fminf(.05f,(float)(tick-previous)/SYSCLOCK_ARM11);
             previous=tick;
-            presentation_tick(step);director_camera_tick(step);director_tick(step*director.speed);
+            capture_supports(0);
+            presentation_tick(step);director_camera_tick(step);
+            float dt=step*director.speed;
+            director_tick(dt);
             if(director.reload || !player->dead || player->room!=view_room)continue;
+            ride_supports(0,dt);
             if(director.collision_dirty){if(!(ok=campaign_collision()))break;director.collision_dirty=false;}
-            p.position=player->position;p.yaw=player->yaw;p.pitch=-.18f;
+            // The camera can remain up long after the final animation frame.
+            // Advance physical supports on world time even when the pose stops.
+            for(unsigned i=1;i<director.count;i++){
+                EntityState *e=director.state+i;
+                if(!(director.def[i].flags&4) || !e->enabled)continue;
+                if(e->dead)move_corpse(i,&actors[i].body,dt);
+                else {actors[i].body.position=e->position;actors[i].body.yaw=e->yaw;}
+            }
+            combat_settle_drops(dt);tick_casings(dt);
+            move_corpse(0,&p,dt);
+            jump=visuals[0].jump;physics_room=player->room;
+            if(player->room!=view_room)continue;
+            p.pitch=-.18f;
             float advance=fminf(step,fmaxf(0,death_length-death_time));
             death_time+=step;anim.scripted=0;anim.action=IDLE;
-            actor_step(&anim,FALL,1,advance);scene_camera_sweep(&camera,&p,0,camera_obstacle);
-            Point pivot=p.position;pivot.y+=.6f;
-            Camera framed=camera;
-            if(director.path.path!=DIRECTOR_NONE && director.path.parented && !director.path.owner)
+            actor_step(&anim,FALL,1,advance);
+            Point pivot=death_camera_pivot(p.position,death_time,death_length);
+            Camera framed={0};
+            if(director.path.path!=DIRECTOR_NONE && director.path.parented && !director.path.owner){
                 camera_path_view(&framed,director.path.path,director.path.time,&p);
+            }else{
+                // Stay on the last side when a track finishes while waiting
+                // for a retry. Only trace the shoulder as a last resort.
+                Point back=death_orbit.arm;
+                if(!back.x && !back.z)back=(Point){-2*sinf(p.yaw),.85f,-2*cosf(p.yaw)};
+                framed.eye=(Point){pivot.x+back.x,pivot.y+back.y,pivot.z+back.z};
+            }
             combat_camera_bodies(0,player->room);
-            bool framed_body=scene_death_camera(&framed,pivot,cinematic_obstacle);
+            bool framed_body=scene_death_camera(&death_orbit,&framed,pivot,step,cinematic_obstacle);
             if(framed_body)camera=framed;
+            else scene_camera_sweep(&camera,&p,0,camera_obstacle);
             player_listener(player->room,&p);
             Enemy cast[CAST_SLOTS]={0};
             if(!(ok=local_cast(&p,&camera,framed_body?&pivot:NULL,cast,&count) && prepare_models(count)))break;
@@ -2465,11 +2638,7 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
         if(!jump.airborne)
             support=player->room==campaign_room_id()?campaign_standing_on(player->position):campaign_remote_floor(player->room,player->position);
         Point before=player->position;
-        for(unsigned i=1;i<director.count;i++) {
-            EntityState *e=director.state+i;platforms[i].prop=-1;
-            if((director.def[i].flags&4) && e->enabled && !e->dead && !visuals[i].jump.airborne)
-                platforms[i]=campaign_actor_support(e->room,e->position);
-        }
+        capture_supports(1);
         bool hud_before=presentation_value(presentation.visibility)>=.5f;
         presentation_tick(real);director_camera_tick(real);
         if(hud_before!=(presentation_value(presentation.visibility)>=.5f))hud_dirty=true;
@@ -2488,20 +2657,7 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
                 }
             }
         }
-        for(unsigned i=1;i<director.count;i++) {
-            EntityState *e=director.state+i;
-            Point before_ride=e->position;
-            campaign_ride(platforms[i],&e->position);
-            Point ride={e->position.x-before_ride.x,e->position.y-before_ride.y,e->position.z-before_ride.z};
-            NavAgent *path=paths+i;
-            bool moved=fabsf(ride.x)+fabsf(ride.y)+fabsf(ride.z)>.0001f;
-            path->released=path->riding && platforms[i].prop<0 && !visuals[i].jump.airborne;
-            path->riding=moved;
-            if(moved && dt>0){
-                path->platform_velocity=(Point){ride.x/dt,ride.y/dt,ride.z/dt};
-                cross_actor(i,before_ride,&e->position);
-            }else if(!path->released)path->platform_velocity=(Point){0};
-        }
+        ride_supports(1,dt);
         if(director.collision_dirty){if(!(ok=campaign_collision())) break;director.collision_dirty=false;}
         if(player->dead || director_view_room()!=campaign_room_id()) continue;
         p.position=player->position;p.yaw=player->yaw;
@@ -2559,6 +2715,14 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
         scene_age(&fx,dt);
         float fire_late=weapon_cooldown_step(&cooldown,fire_dt);
         bool death_view=death_camera();
+        unsigned subject_id=death_view && !director.skip_death_view?director.path.owner:DIRECTOR_NONE;
+        if(subject_id!=death_owner){
+            // A cinematic arm is relative to the victim. Never feed it into
+            // the shoulder filter on return, even in the same room.
+            if(subject_id==DIRECTOR_NONE)camera=(Camera){0};
+            death_owner=subject_id;
+            death_orbit=(DeathCamera){0};
+        }
         bool gameplay_camera=director.controls && director.path.path==DIRECTOR_NONE && !player->dead;
         if(gameplay_camera && gun==SNIPER && gun==previous_gun && (down&KEY_A) && !used_object){
             interaction=MOTION_SCOPE;inventory.zoom=inventory.zoom==4?1:inventory.zoom*2;hud_dirty=true;
@@ -2582,7 +2746,7 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
             float target=gameplay_camera && (dodge_pose || getup_pose)?actor_camera_offset(&anim):0;
             camera_pose_offset+=(target-camera_pose_offset)*fminf(1,real*12);
             Player follow=p;follow.position.y+=camera_pose_offset;
-            scene_camera_sweep(&camera,&follow,dt,camera_obstacle);
+            scene_camera_sweep(&camera,&follow,real,camera_obstacle);
             if(gameplay_camera && focus_weight>0)
                 scene_camera_converge(&camera,&p,focus_distance,focus_weight);
         }
@@ -2592,14 +2756,17 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
             camera_path_view(&camera,director.path.path,director.path.time,director.path.parented?&anchor:NULL);
         }
         Point subject={0};
-        if(death_view && !director.skip_death_view){
-            subject=death_camera_pivot();
-            combat_camera_bodies(director.path.owner,campaign_room_id());
-        }
-        if(death_view && !director.skip_death_view && !scene_death_camera(&camera,subject,cinematic_obstacle)){
-            director.skip_death_view=true;
-            if(campaign_room_id()!=player->room)continue;
-            scene_camera_sweep(&camera,&p,0,camera_obstacle);
+        if(subject_id!=DIRECTOR_NONE){
+            const Animation *fall=&actors[subject_id].animation;
+            unsigned clip=styles[subject_id].gait[FALL];
+            subject=death_camera_pivot(director.state[subject_id].position,fall->gait==FALL?fall->gait_time:0,
+                                       clip?pose_bank_duration(clip):actor_duration(FALL));
+            combat_camera_bodies(subject_id,campaign_room_id());
+            if(!scene_death_camera(&death_orbit,&camera,subject,real,cinematic_obstacle)){
+                director.skip_death_view=true;
+                if(campaign_room_id()!=player->room)continue;
+                scene_camera_sweep(&camera,&p,0,camera_obstacle);
+            }
         }
         if(!director.controls || death_view)bank_listener(director_view_room(),camera.eye,atan2f(camera.forward.x,camera.forward.z));
         Enemy render[CAST_SLOTS]={0};

@@ -10,6 +10,7 @@
 #include "texture.h"
 #include "ui.h"
 #include "depth_bias.h"
+#include "world_depth.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -620,9 +621,10 @@ bool campaign_collision_relevant(unsigned prop){
     for(unsigned i=0;i<r->info.exits;i++)if(r->openings[i].exit.room==home)return true;
     return false;
 }
-PlatformContact campaign_standing_on(Point feet) {
+static PlatformContact standing_on(Point feet,float reach) {
     Hit floor;
-    int prop=scene_ground(feet,&floor)?campaign_hit_prop(floor.face):-1;
+    Point from=feet;from.y+=reach;
+    int prop=scene_floor_trace(from,2*reach,&floor)?campaign_hit_prop(floor.face):-1;
     if(prop>=0)for(unsigned i=0;i<world.guest_count;i++){
         const GuestSolid *g=world.guest_solids+i;
         if(floor.face>=g->first && floor.face-g->first<g->solid->count)
@@ -630,8 +632,11 @@ PlatformContact campaign_standing_on(Point feet) {
     }
     return campaign_platform_contact(prop,feet);
 }
+PlatformContact campaign_standing_on(Point feet){return standing_on(feet,.12f);}
 PlatformContact campaign_actor_support(unsigned room,Point feet){
-    if(room==world.current)return campaign_standing_on(feet);
+    // Authored actors can start 12.5 cm above a deck. Match the remote-room
+    // contact tolerance; their death animation does not run locomotion's snap.
+    if(room==world.current)return standing_on(feet,.15f);
     PlatformContact contact=campaign_remote_floor(room,feet);
     if(room>=world.h.rooms || !world.rooms[room].guests || contact.prop>=0)return contact;
     Hit hit;int prop;Point from=feet;from.y+=.15f;
@@ -1158,8 +1163,9 @@ static float decal_depth_offset(const C3D_Mtx *clip,const Vertex *verts,unsigned
             Point v=verts[i+j].pos;
             p[j]=Mtx_MultiplyFVecH(clip,FVec3_New(v.x,v.y,v.z));
             if(p[j].w<=.001f){projectable=false;break;}
-            p[j]=FVec4_Scale(p[j],1/p[j].w);
-            depth=fmaxf(depth,fminf(1,-p[j].z));
+            float z=world_distance_depth(p[j].z,p[j].w);
+            p[j]=FVec4_Scale(p[j],1/p[j].w);p[j].z=z;
+            depth=fmaxf(depth,fminf(1,z));
         }
         if(!projectable){bias=fmaxf(bias,decal_bias(1,0));continue;}
         C3D_FVec a=FVec4_Subtract(p[1],p[0]),b=FVec4_Subtract(p[2],p[0]);
@@ -1261,7 +1267,7 @@ void campaign_draw_camera_overlay(int loc,const C3D_Mtx *view){
     }
     C3D_AlphaBlend(GPU_BLEND_ADD,GPU_BLEND_ADD,GPU_ONE,GPU_ZERO,GPU_ONE,GPU_ZERO);
     C3D_AlphaTest(true,GPU_GREATER,63);
-    C3D_DepthTest(true,GPU_GEQUAL,GPU_WRITE_ALL);
+    C3D_DepthTest(true,world_compare(),GPU_WRITE_ALL);
     campaign_stencil(0);
 }
 static void draw_room(const StageRoom *room,int loc,const C3D_Mtx *view,unsigned mode,const ScreenRect *rect){
@@ -1289,7 +1295,7 @@ void campaign_queue_translucent(int loc,const C3D_Mtx *view,const bool *enabled)
     }
 }
 void draw_aperture(int uniform,const C3D_Mtx *view,unsigned first,unsigned count,bool crosses_near){
-    C3D_DepthTest(true,GPU_GEQUAL,0);
+    C3D_DepthTest(true,world_compare(),0);
     C3D_DrawArrays(GPU_TRIANGLES,first,count);
     if(!crosses_near)return;
     // The world clips at z = -w. Mark the rest of the opening between that
@@ -1330,15 +1336,15 @@ static bool portal_mask(const StageRoom *room,const Aperture *a,int loc,const C3
     C3D_StencilOp(GPU_STENCIL_KEEP,GPU_STENCIL_KEEP,GPU_STENCIL_REPLACE);
     // Keep the mask on the correct side of quantization for each eye.
     C3D_FVec center=Mtx_MultiplyFVecH(view,FVec3_New(a->verts[0].x,a->verts[0].y,a->verts[0].z));
-    C3D_DepthMap(true,-1,depth_surface_bias(center.z,center.w));
+    world_map(world_depth.linear_fog?depth_surface_bias(center.w,world_depth.far_clip):depth_surface_bias(center.z,center.w));
     if(inside){
         C3D_Mtx screen;Mtx_Identity(&screen);C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,loc,&screen);
         C3D_DepthTest(true,GPU_ALWAYS,0);
         C3D_DrawArrays(GPU_TRIANGLES,room->masks.total-3,3);
     }else draw_aperture(loc,view,a->start,a->count,crosses_eye);
-    C3D_DepthMap(true,-1,0);
+    world_map(0);
     C3D_StencilTest(true,GPU_EQUAL,tag,0xff,0);C3D_StencilOp(GPU_STENCIL_KEEP,GPU_STENCIL_KEEP,GPU_STENCIL_KEEP);
-    C3D_DepthTest(true,GPU_GEQUAL,GPU_WRITE_ALL);return true;
+    C3D_DepthTest(true,world_compare(),GPU_WRITE_ALL);return true;
 }
 void campaign_draw(int loc,const C3D_Mtx *view,const C3D_Mtx *sky,const bool *enabled) {
     C3D_StencilTest(false,GPU_ALWAYS,0,255,0);
@@ -1351,13 +1357,16 @@ void campaign_draw(int loc,const C3D_Mtx *view,const C3D_Mtx *sky,const bool *en
         draw_layer(&world.sky,loc,sky,0,&full_view,NULL);
         C3D_AlphaBlend(GPU_BLEND_ADD,GPU_BLEND_ADD,GPU_ONE,GPU_ZERO,GPU_ONE,GPU_ZERO);
     }
+    // The worldsphere retains its original projection, fog and draw order.
+    if(world_depth.linear_fog)C3D_FogLutBind(world_depth.linear_fog);
+    world_map(0);
     memset(eye_views,0,sizeof eye_views);eye_views[0]=true;eye_rects[0]=full_view;
     StageRoom *current=world.rooms+world.views[0].room;
     C3D_Mtx root;Mtx_Multiply(&root,view,&world.views[0].inverse);view=&root;
     C3D_Mtx inverse=root;Mtx_Inverse(&inverse);
     C3D_FVec origin=Mtx_MultiplyFVec4(&inverse,FVec4_New(0,0,1,0));
     Point eye={origin.x/origin.w,origin.y/origin.w,origin.z/origin.w};
-    C3D_DepthTest(true,GPU_GEQUAL,GPU_WRITE_ALL);draw_room(current,loc,view,0,&full_view);
+    C3D_DepthTest(true,world_compare(),GPU_WRITE_ALL);draw_room(current,loc,view,0,&full_view);
     for(unsigned i=0;i<current->info.exits;i++){
         const Aperture *a=current->openings+i;unsigned tag=i+1;ScreenRect first;
         if((enabled && !enabled[a->exit.id]) || !portal_mask(current,a,loc,view,eye,tag,0,&full_view,&first))continue;

@@ -110,17 +110,28 @@ static bool prepare_frame_pool(size_t budget){
     }
     return false;
 }
+// Budget after loading the room on either console. Prefer eight-key pages
+// on tighter stages, retaining all 64 slots for interleaved NPC clips.
+// Leave at least 1.25 MiB free. GPU allocations can reclaim the whole pool.
+static size_t streaming_budget(size_t available){
+    const size_t reserve=1280*1024;
+    if(available<=reserve)return 0;
+    size_t budget=available-reserve;
+    size_t small=(size_t)FRAME_PAGES*8*bone_count*48;
+    if(available<4*1024*1024 && budget>small)budget=small;
+    return budget;
+}
 void pose_bank_prepare_cache(void){
 #ifdef __3DS__
-    bool enhanced=true;
-    if(R_FAILED(APT_CheckNew3DS(&enhanced)) || enhanced)return;
-    // World textures and stage models are already loaded. Keep 4 MiB for
-    // additional actor buffers, audio and the optional second eye.
-    size_t available=linearSpaceFree(),reserve=4*1024*1024;
-    prepare_frame_pool(available>reserve?available-reserve:0);
+    prepare_frame_pool(streaming_budget(linearSpaceFree()));
 #else
-    (void)prepare_frame_pool; // Host probes exercise explicit memory budgets.
+    (void)prepare_frame_pool;(void)streaming_budget;
 #endif
+}
+void pose_bank_reserve_texture(size_t available,size_t required){
+    // Never trade clothing resolution for optional animation storage.
+    if(frame_pool_bytes && available<required && required-available<=frame_pool_bytes)
+        release_frame_pages();
 }
 size_t pose_bank_trim_cache(void){
     if(frame_pool_bytes){
@@ -199,17 +210,22 @@ static bool read_skin_rules(void){
     FILE *f=campaign_file("skin_rules.bin");
     if(!f)return true; // Older external campaigns use the resident movement defaults.
     struct {char tag[4];uint32_t skins,actions;} h;
-    bool ok=fread(&h,sizeof h,1,f)==1 && (!memcmp(h.tag,"SKN1",4) || !memcmp(h.tag,"SKN2",4)) && h.skins==skin_count && h.actions==action_count;
+    bool ok=fread(&h,sizeof h,1,f)==1 && (!memcmp(h.tag,"SKN1",4) || !memcmp(h.tag,"SKN2",4) || !memcmp(h.tag,"SKN3",4)) && h.skins==skin_count && h.actions==action_count;
     if(ok){
         unsigned n=skin_count*action_count;
         skin_rules=calloc(skin_count,sizeof *skin_rules);travel=calloc(n,sizeof *travel);
-        ok=skin_rules && travel && fread(skin_rules,sizeof *skin_rules,skin_count,f)==skin_count &&
-           fread(travel,sizeof *travel,n,f)==n;
+        ok=skin_rules && travel;
+        for(unsigned i=0;ok && i<skin_count;i++){
+            skin_rules[i].pitch_speed=30.f;
+            size_t bytes=h.tag[3]=='3'?sizeof *skin_rules:offsetof(SkinRules,pitch_speed);
+            ok=fread(skin_rules+i,bytes,1,f)==1;
+        }
+        ok=ok && fread(travel,sizeof *travel,n,f)==n;
         uint32_t rates;
         ok=ok && fread(&rates,sizeof rates,1,f)==1 && rates==16;
         for(unsigned i=0;ok && i<rates;i++){
             FireRate *r=fire_rates+i;
-            size_t bytes=h.tag[3]=='2'?sizeof *r:sizeof *r-sizeof(float);
+            size_t bytes=h.tag[3]>='2'?sizeof *r:sizeof *r-sizeof(float);
             ok=fread(r,bytes,1,f)==1 && memchr(r->name,0,20) &&
                 isfinite(r->normal) && r->normal>0 && isfinite(r->maximum) && r->maximum>0 &&
                 isfinite(r->slow_multiplier) && r->slow_multiplier>=0 && r->slow_multiplier<=1;
@@ -218,7 +234,8 @@ static bool read_skin_rules(void){
         for(unsigned i=0;ok && i<skin_count;i++){
             const SkinRules *s=skin_rules+i;
             ok=s->wounded>=0 && s->wounded<=1 && s->visual_radius>0 && s->general_radius>=0 && s->reaction_time>=0 &&
-               s->shooting_cone>=0 && s->shooting_cone<=180 && s->turn_speed>0 && s->aim_cone>=0 && s->aim_speed>0 && s->shoot_frequency>0;
+               s->shooting_cone>=0 && s->shooting_cone<=180 && s->turn_speed>0 && s->aim_cone>=0 && s->aim_speed>0 && s->shoot_frequency>0 &&
+               isfinite(s->pitch_speed) && s->pitch_speed>0;
         }
         for(unsigned i=0;ok && i<n;i++)ok=isfinite(travel[i]) && travel[i]>=0;
     }
@@ -477,10 +494,10 @@ bool pose_bank_preload_player(unsigned skin){
     }
     return true;
 }
-bool pose_bank_read_local(unsigned clip,unsigned frame,unsigned bones,void *matrix) {clip=pose_clip_id(clip);
+static bool read_key(unsigned clip,unsigned frame,unsigned bones,void *matrix) {
     if(!clip || clip>clip_count || frame>=clips[clip].frames || bones!=bone_count)return false;
     size_t stride=bones*48;unsigned first=frame/frames_per_page*frames_per_page;
-    if(resident[clip]){memcpy(matrix,resident[clip]+frame*stride,stride);return true;}
+    if(resident[clip]){if(matrix)memcpy(matrix,resident[clip]+frame*stride,stride);return true;}
     FramePage *page=pages;
     for(unsigned i=0;i<page_limit;i++){
         FramePage *candidate=pages+i;
@@ -490,6 +507,7 @@ bool pose_bank_read_local(unsigned clip,unsigned frame,unsigned bones,void *matr
     if(page->clip!=clip || page->first!=first){
         if(!page->data)page->data=malloc(frames_per_page*stride);
         if(!page->data){
+            if(!matrix)return false;
             frame_reads++;
             if(fseek(file,clips[clip].offset+frame*stride,SEEK_SET))return false;
             size_t got=fread(matrix,1,stride,file);frame_read_bytes+=got;return got==stride;
@@ -501,7 +519,26 @@ bool pose_bank_read_local(unsigned clip,unsigned frame,unsigned bones,void *matr
         size_t got=fread(page->data,stride,n,file);frame_read_bytes+=got*stride;if(got!=n)return false;
         page->clip=clip;page->first=first;
     }
-    page->stamp=++page_clock;memcpy(matrix,page->data+(frame-first)*stride,stride);return true;
+    page->stamp=++page_clock;
+    if(matrix)memcpy(matrix,page->data+(frame-first)*stride,stride);
+    return true;
+}
+bool pose_bank_read_local(unsigned clip,unsigned frame,unsigned bones,void *matrix){
+    return read_key(pose_clip_id(clip),frame,bones,matrix);
+}
+
+// Warm the same pages playback will use, without advancing an animation or
+// retaining extra copies. Repeated actors sharing a clip cost no extra reads.
+void pose_bank_warm(unsigned handle,float seconds,unsigned keys,unsigned *budget){
+    unsigned clip=pose_clip_id(handle),first,last;float mix;
+    if(!keys || !*budget || !pose_bank_frames(clip,seconds,bone_count,&first,&last,&mix) || resident[clip])return;
+    unsigned end=first+keys;
+    if(end<first || end>clips[clip].frames)end=clips[clip].frames;
+    for(unsigned f=first;f<end && *budget;f+=frames_per_page-f%frames_per_page){
+        uint64_t before=frame_reads;
+        if(!read_key(clip,f,bone_count,NULL))break;
+        if(frame_reads!=before)(*budget)--;
+    }
 }
 
 // Compatibility query for mesh-space tools. The renderer consumes local keys

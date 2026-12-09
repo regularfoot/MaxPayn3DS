@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image
 
 from campaign_faces import cull_opposing_faces
-from campaign_materials import material_rules, volumetric_material, volumetric_mesh
+from campaign_materials import material_rules, static_category, static_triangles, volumetric_material, volumetric_mesh
 from campaign_source import levels, level_archive
 from max_payne_sdk.max_ldb import MaxLDBReader
 from native_texture import texture, RGBA4, RGBA8
@@ -20,7 +20,7 @@ from pack_neighbours import worldsphere
 from triangulate import triangulate
 from xbox_disc import archive_root
 
-MATERIAL_ENCODING_VERSION = 'light-volumes-and-physical-alpha-v4'
+MATERIAL_ENCODING_VERSION = 'physical-trail-corners-v5'
 
 
 def vec(p):
@@ -80,11 +80,8 @@ def pack_level(level, config, sky, dest, rules, texture_limit=128):
         sky_batches.append((base,neutral,-1,data))
     static={m.static_mesh_id:m for m in level.static_meshes.static_meshes}
     collision=defaultdict(bytearray)
-    vertices=level.bsp.vertices.vertices
-    for p in level.bsp.polygons.polygons:
-        v=[vec(a) for a in vertices[p.vertex_idx:p.vertex_idx+p.num_vertices]]
-        for a,b,c in triangulate(v):
-            collision[p.static_mesh_id].extend(struct.pack('<10f',*v[a],*v[b],*v[c],p.normal.y))
+    for mid,a,b,c,normal_y,_ in static_triangles(level):
+        collision[mid].extend(struct.pack('<10f',*a,*b,*c,normal_y))
     chunks=[]
     for room in rooms:
         assert room.id==len(chunks) and len(room.static_meshes)==1
@@ -126,7 +123,7 @@ def pack_level(level, config, sky, dest, rules, texture_limit=128):
             corners=m.texture_vertices.texture_vertices
             for face in m.polygons.polygons:
                 mat=face.material
-                category=mat.category_name.lower()
+                category=mat.category_name.lower() if prop else static_category(face)
                 rule=rules[category]
                 visible=rule.draw
                 solid=prop and (m.config.dynamic_collisions or m.config.bullet_collisions)

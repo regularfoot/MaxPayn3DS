@@ -6,7 +6,7 @@ from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
 
-from xbox_disc import archive_root
+import comic_audio
 
 RECORD = struct.Struct('<80sIIfI')
 LANGUAGE_FLAGS = {'ru': 0x100, 'en': 0x200}
@@ -72,18 +72,7 @@ def pack(disc, other_disc, source, campaign, other_language):
         pack_audio(other_disc, source, alternate, reference_root=campaign)
         count, clips = merge({base_language: campaign/'audio.bank', other_language: alternate}, campaign/'audio.bank')
     # Only narration is added. The graphic novel's original pages remain untouched.
-    waves = {p.stem.lower(): p for p in (archive_root(other_disc)/'data/database/sounds/story').rglob('*')
-             if p.suffix.lower() == '.wav'}
-    import subprocess
-    target = campaign/'voice'/other_language/'pages'
-    target.mkdir(parents=True, exist_ok=True)
-    narrations = 0
-    for page in sorted((campaign/'pages').glob('*.565')):
-        if page.stem not in waves:
-            continue
-        subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-i', waves[page.stem],
-                        '-ac', '1', '-ar', '22050', '-f', 's16le', target/(page.stem+'.pcm')], check=True)
-        narrations += 1
+    narrations = comic_audio.pack(other_disc, campaign/'pages', campaign/'voice'/other_language/'pages')
     # Disc movies may contain speech too; prepare optional alternate streams.
     from pack_campaign_movies import MOVIES, pack as pack_movie
     from xbox_disc import movie_source

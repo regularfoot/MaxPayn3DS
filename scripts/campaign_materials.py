@@ -4,6 +4,54 @@ from functools import lru_cache
 import re
 
 from pack_native import member
+from triangulate import triangulate
+
+
+def trail_corner(face):
+    # The second nightmare labels the tops of the curved platforms as graffiti.
+    # Only the actual tread is walkable. The wider animated blood overlay
+    # hangs over the edge, and some stretches deliberately end in open air.
+    mat = face.material
+    return (mat.category_name.casefold() == 'graffiti'
+            and mat.material_name.replace('\\', '/').rsplit('/', 1)[-1].casefold()
+            == 'blood_dragstain03_corner_128x128.jpg' and face.normal[1] > .99)
+
+
+def static_category(face):
+    # Match the adjoining straight sections for depth, contacts and footsteps.
+    return 'externalwall' if trail_corner(face) else face.material.category_name.lower()
+
+
+def static_triangles(level):
+    """Emit geometry and surface tags in identical order for MPC and SURF."""
+    categories = {}
+    missing = {}
+    for mesh in level.static_meshes.static_meshes:
+        mid = mesh.static_mesh_id
+        categories[mid] = {}
+        for face in mesh.polygons.polygons:
+            categories[mid][face.id] = static_category(face)
+            if categories[mid][face.id] != face.material.category_name.lower():
+                missing[mid, face.id] = mesh, face
+
+    vertices = level.bsp.vertices.vertices
+    for polygon in level.bsp.polygons.polygons:
+        mid = polygon.static_mesh_id
+        missing.pop((mid, polygon.polygon_id), None)
+        category = categories.get(mid, {}).get(polygon.polygon_id, 'default')
+        points = [(v.x, v.y, v.z) for v in vertices[polygon.vertex_idx:polygon.vertex_idx + polygon.num_vertices]]
+        for a, b, c in triangulate(points):
+            yield mid, points[a], points[b], points[c], polygon.normal.y, category
+
+    # Preserve the source outline and elevation. Never span a gap between
+    # separate platforms or duplicate a face already supplied by the BSP.
+    for (mid, fid), (mesh, face) in missing.items():
+        first = face.texture_vertex_idx
+        corners = mesh.texture_vertices.texture_vertices[first:first + face.num_vertices]
+        vertices = mesh.vertices.vertices
+        points = [(v.x, v.y, v.z) for v in (vertices[c.vertex_idx] for c in corners)]
+        for a, b, c in triangulate(points):
+            yield mid, points[a], points[b], points[c], face.normal[1], categories[mid][fid]
 
 
 def volumetric_material(name):

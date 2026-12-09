@@ -16,9 +16,21 @@ build/host/test-native-scene: tests/test_native_scene.c source/native/portal.c s
 	@mkdir -p build/host
 	$(CC_HOST) $(HOST_FLAGS) tests/test_native_scene.c source/native/scene.c source/native/touch.c source/native/portal.c -lm -o $@
 
-build/host/test-campaign-ballistics: tests/test_campaign_ballistics.c source/native/campaign_combat.c source/native/campaign_combat.h source/native/game_rules.h source/native/campaign_world.h source/native/director.h source/native/scene.c source/native/scene.h source/native/particle_layer.h
+build/host/test-campaign-ballistics: tests/test_campaign_ballistics.c source/native/campaign_combat.c source/native/combatants.h source/native/campaign_combat.h source/native/game_rules.h source/native/campaign_world.h source/native/director.h source/native/scene.c source/native/scene.h source/native/particle_layer.h
 	@mkdir -p build/host
 	$(CC_HOST) $(HOST_FLAGS) tests/test_campaign_ballistics.c source/native/campaign_combat.c source/native/scene.c -lm -o $@
+
+build/host/test-particle-share: tests/test_particle_share.c source/native/particle_share.h
+	@mkdir -p build/host
+	$(CC_HOST) $(HOST_FLAGS) tests/test_particle_share.c -lm -o $@
+
+build/host/test-world-depth: tests/test_world_depth.c source/native/world_depth.h
+	@mkdir -p build/host
+	$(CC_HOST) $(HOST_FLAGS) tests/test_world_depth.c -lm -o $@
+
+build/host/test-npc-ai: tests/test_npc_ai.c source/native/npc_ai.h
+	@mkdir -p build/host
+	$(CC_HOST) $(HOST_FLAGS) tests/test_npc_ai.c -lm -o $@
 
 build/host/test-campaign-bounds: tests/test_campaign_bounds.c source/native/campaign_bounds.c source/native/campaign_bounds.h
 	@mkdir -p build/host
@@ -40,15 +52,19 @@ build/host/test-native-gyro: tests/native_gyro_probe.c source/native/gyro.c sour
 	@mkdir -p build/host
 	$(CC_HOST) $(HOST_FLAGS) -Itests/ui_host -Isource/native tests/native_gyro_probe.c -lm -o $@
 
-test: build/host/test-campaign-bounds build/host/test-native-gyro build/host/test-native-scene build/host/test-campaign-ballistics build/host/test-native-nav build/host/test-native-voice build/host/test-pose-frame-cache
+test: build/host/test-particle-share build/host/test-world-depth build/host/test-campaign-bounds build/host/test-native-gyro build/host/test-native-scene build/host/test-campaign-ballistics build/host/test-npc-ai build/host/test-native-nav build/host/test-native-voice build/host/test-pose-frame-cache
 	./build/host/test-campaign-bounds
 	./build/host/test-native-gyro
 	./build/host/test-native-scene
 	./build/host/test-campaign-ballistics
+	./build/host/test-particle-share
+	./build/host/test-world-depth
+	./build/host/test-npc-ai
 	./build/host/test-native-nav
 	./build/host/test-native-voice
 	./build/host/test-pose-frame-cache
 	python3 tests/test_voice_bank.py
+	python3 tests/test_comic_audio.py
 	python3 tests/test_kf2_primitives.py
 
 .PHONY: native-full

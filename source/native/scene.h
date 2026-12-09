@@ -2,7 +2,12 @@
 #define MP_NATIVE_SCENE_H
 #include "room.h"
 typedef struct { Point point,normal; float distance;unsigned face; } Hit;
-typedef struct { Point eye,forward,right,up,offset; float distance; int shoulder; } Camera;
+typedef struct {
+    Point eye,forward,right,up;
+    float follow_y,side,reach;
+    float distance;
+    bool following;
+} Camera;
 typedef struct { Point point,normal; float life; unsigned room,decal;uint16_t support;Point local,tangent,bitangent;char material[32]; } Impact;
 enum { SURFACE_MARKS=12, FLOOR_BLOOD_MARKS=16, IMPACT_COUNT=SURFACE_MARKS+FLOOR_BLOOD_MARKS };
 typedef struct { Impact marks[IMPACT_COUNT]; unsigned next,next_blood; Point muzzle; float flash; unsigned flash_room; } Effects;
@@ -33,13 +38,20 @@ bool scene_trace_filtered(Point start,Point direction,float length,unsigned mask
                           bool (*accept)(unsigned face,void *context),void *context);
 bool scene_trace(Point start,Point direction,float length,Hit *hit);
 typedef bool (*CameraTrace)(Point,Point,float,Hit *);
-bool scene_death_camera(Camera *camera,Point pivot,CameraTrace trace);
+// The arm is relative to the falling actor, including on moving platforms.
+typedef struct {Point arm;} DeathCamera;
+bool scene_death_camera(DeathCamera *orbit,Camera *camera,Point pivot,float dt,CameraTrace trace);
 void scene_clip_camera(Camera *camera,Point pivot,CameraTrace trace);
 void scene_camera_sweep(Camera *c,const Player *p,float dt,CameraTrace trace);
 void scene_camera_converge(Camera *camera,const Player *player,float distance,float weight);
 void scene_camera(Camera *camera,const Player *p,float dt);
 // Presentation only: the subject and simulation remain frozen while this runs.
-typedef struct {Camera view;Point pivot;float angle,direction,radius,height;bool orbiting;} PauseCamera;
+typedef struct {
+    Camera view;
+    Point pivot,entry_forward;
+    float angle,direction,speed,radius,entry_pitch,elapsed,lookahead;
+    bool orbiting;
+} PauseCamera;
 void scene_pause_begin(PauseCamera *orbit,const Camera *entry,const Player *player);
 void scene_pause_step(PauseCamera *orbit,float dt,CameraTrace trace);
 void scene_scope(Camera *camera,const Player *p);
@@ -57,6 +69,8 @@ typedef bool (*RoomBodyTrace)(unsigned room,Point start,Point direction,float le
 void scene_move_npc_grounded(Player *p,Jump *jump,float dx,float dz);
 void scene_move_npc_airborne(Player *p,Jump *jump,float dx,float dz,float dt,float gravity,
                              unsigned room,RoomBodyTrace remote_trace);
+void scene_move_corpse(Player *p,Jump *jump,HorizontalVelocity *air,Point inherited,float dt,float gravity,
+                       unsigned room,RoomBodyTrace remote_trace);
 void scene_move_gravity(Player *p,Jump *j,float dx,float dz,float dt,bool takeoff,float gravity,float launch);
 void scene_move_player(Player *player,Jump *jump,float dx,float dz,float dt,bool takeoff);
 void scene_age(Effects *effects,float dt);

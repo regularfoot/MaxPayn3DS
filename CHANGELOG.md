@@ -1,18 +1,44 @@
 # Changelog
 
-## Unreleased
+## 0.2.8 — 2026-12-09
 
-- Corrected spotlight volume materials across the campaign, including the subway bank room and the Ragnarock dance floor. Light cones use additive blending without writing depth or multiplying by baked surface lighting. Their coloured sides and black end caps stay in the same light pass, including original objects with a global bullet-collision flag but collision-free materials.
-- Preserve eight-bit alpha for textures whose source never becomes opaque. Dim halos retain their gradients instead of collapsing into a few RGBA4 steps, and nonphysical translucent haze no longer writes depth that could hide later smoke. Physical surfaces, including water-cooler tanks, retain their authored depth behavior even when no source texel is fully opaque.
-- Invalidate old converted map caches when the material encoding changes, and run synthetic light-volume regressions during packaging. The console-confirmed Alpha Order and campaign sky fog are unchanged.
+### Performance and cameras
 
-- Correct spherical trigger contact for players and NPCs across the campaign. The previous cylindrical approximation extended fall/reset triggers onto the Part II, Chapter 2 drawbridge after the trailer crash. The original fall/reset events remain active below the bridge; nearby use-button reach and mesh contact keep their existing behavior.
-- Keep water-cooler bubbles below the tank lid, resolving the ceiling from each placement's collision geometry and clipping sprite edges at that height. This is scoped to the shared cooler effect; other particle physics are unchanged.
-- Refresh the reload HUD label when the action ends or is interrupted, independently of ammunition changes. Reload-on-draw behavior remains as authored in the original weapon scripts.
+- Prepare the next frame while the top screen finishes displaying the previous one. Wait for the GPU before reusing shared vertices and for a pending screen swap before submitting either eye. This avoids an extra refresh delay when a frame runs long.
+- Warm nearby animation keys and restored faces and pickups during loading. Both console families can use spare memory for more animation pages. The cache yields space to graphics when needed. Loading can take a little longer.
+- Reuse identical skeletal poses, skip redundant interpolation reads and remove unused copies of equipment from 47 campaign models. Body textures, geometry and attachment points are preserved.
+- Reuse nearby collision triangles for camera, movement and ground checks. Moving surfaces invalidate the cache. Crowded queries fall back to the full search.
+- Smooth camera movement near obstructions, keep the subject framed during death shots and restore the gameplay view after orbiting in pause.
 
-Validation: the bridge regression reproduces on the previous director and passes with spherical contact, including the original fall-to-save event. All 69 event-table audits and 67 campaign transition checks passed, together with the host tests and EN/RU builds. Geometry checks found the cooler ceiling in all 11 placements. An Old-profile Azahar replay covered the subway cooler, completed pistol/pump reloads and a weapon-switch interruption; the label cleared after each completed action. These checks do not replace physical-console testing.
+### Campaign and combat
 
-Validation: source/material checks passed on all 69 maps (791 rooms). A separate comparison preserved every render triangle and UV, room exit, collision record and sky payload against 0.2.7. Old-profile Azahar comparisons covered three angles on the dance floor and three angles through the bank spotlight with the original tunnel-dust effect active. The black cones and the beam boundary cutting off the dust are absent in those replays. Physical-console verification is pending.
+- Restore walkable support at 14 bends in the second nightmare’s red trail. The original gaps and fall triggers remain.
+- Match spherical trigger contact more closely on the Part II drawbridge. Correct moving hazard contacts on the crane route. Bodies and loose objects follow their support and can fall when it moves away.
+- Respect visibility when guards acquire Max and when crane snipers track him. Scripted wake-ups still work and the original damage values are unchanged.
+- Fix premature fire closures near the restaurant trolleys, including recovery for affected checkpoints. Small actors use their own dimensions. Push doors respond to shoulder contact on either leaf.
+- Restore the scripted mansion door breach and the service shaft’s reaction to a passing projectile. Painkillers retain the ordinary inventory limit and cost one per use.
+
+### Effects, audio and HUD
+
+- Correct spotlight blending in the bank and on the dance floor. Preserve halo gradients and keep translucent light volumes from hiding smoke. The established decal order and campaign sky fog are unchanged.
+- Preserve depth on physical translucent surfaces such as water tanks. Keep bubbles below each cooler’s lid and give nearby flames space in the particle pool.
+- Match graphic novel narration to the disc’s page tables, preserving intentionally silent pages. Clear the reload label on completion or interruption.
+
+### Installation and checks
+
+- The Windows and macOS launchers build a complete 3DSX from your own supported Xbox image using the bundled English or Russian port engine. Download a fresh copy and run the builder again for the updated embedded assets. Replace the game files and keep saves and settings.
+- Checks covered 67 campaign transitions, 300 nightmare path traversals at 20, 30 and 60 Hz, and a comparison of all 47 converted character bodies. Collision results matched the previous implementation in a movement and camera comparison across 600 rooms. Targeted emulator tests covered save restoration and normal painkiller consumption. Physical-console performance for this release is still unmeasured.
+
+### Emulator timing
+
+These are in-game timings in Azahar, comparing the development build immediately before the performance work with 0.2.8. Each value is the median of three runs of the first 300 frames. The combat test uses the opening of `end_combat` with 30 actors. The hitch test restores the same mansion save just before the door opens. Loading time is excluded.
+
+| Profile and display | Combat FPS before → after | Longest mansion frame before → after |
+| --- | ---: | ---: |
+| Old 3DS, 2D | 29.0 → 58.0 | 120 → 45 ms |
+| New 3DS, stereo | 19.9 → 27.5 | 337 → 22 ms |
+
+Compare each row with itself because stereo renders both eyes. Occasional long frames remain, particularly in the crowded scene. Console results depend on the scene, hardware and SD card.
 
 ## 0.2.7 — 2026-11-30
 
