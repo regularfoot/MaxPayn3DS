@@ -12,6 +12,7 @@ from PIL import Image
 
 from campaign_faces import cull_opposing_faces
 from campaign_materials import material_rules, static_category, static_triangles, volumetric_material, volumetric_mesh
+from decal_fade import blood_edge_charts
 from campaign_source import levels, level_archive
 from max_payne_sdk.max_ldb import MaxLDBReader
 from native_texture import texture, RGBA4, RGBA8
@@ -20,7 +21,7 @@ from pack_neighbours import worldsphere
 from triangulate import triangulate
 from xbox_disc import archive_root
 
-MATERIAL_ENCODING_VERSION = 'physical-trail-corners-v5'
+MATERIAL_ENCODING_VERSION = 'physical-trail-corners-soft-edges-v7'
 
 
 def vec(p):
@@ -51,7 +52,7 @@ def pack_level(level, config, sky, dest, rules, texture_limit=128):
             # alpha bands. Keep their gradients at eight bits at every mip.
             smooth_alpha=image.convert('RGBA').getchannel('A').getextrema()[1]<255
             source_opaque[index[key]]=not smooth_alpha
-            low=texture(image,lightmap=lightmap,max_size=limit,full_color=smooth_alpha)
+            low=texture(image,lightmap=lightmap,max_size=limit,full_color=lightmap or smooth_alpha)
             if not lightmap and texture_limit==512 and max(image.size)>256:
                 high=texture(image,max_size=512,full_color=smooth_alpha);extra=len(high)-len(low)
                 # All room textures stay resident to avoid transition I/O.
@@ -114,6 +115,7 @@ def pack_level(level, config, sky, dest, rules, texture_limit=128):
         def mesh(m,owner):
             pos=np.array([vec(v) for v in m.vertices.vertices],dtype=float).reshape(-1,3)
             prop=owner>=0
+            edge_charts={} if prop else blood_edge_charts(m)
             light_volume=prop and volumetric_mesh(m,rules)
             if prop:
                 t=np.array(m.properties.object_to_room_transform)
@@ -123,7 +125,9 @@ def pack_level(level, config, sky, dest, rules, texture_limit=128):
             corners=m.texture_vertices.texture_vertices
             for face in m.polygons.polygons:
                 mat=face.material
-                category=mat.category_name.lower() if prop else static_category(face)
+                # Collision restoration must not turn a translucent marking
+                # into an opaque, alpha-tested tread in the renderer.
+                category=mat.category_name.lower()
                 rule=rules[category]
                 visible=rule.draw
                 solid=prop and (m.config.dynamic_collisions or m.config.bullet_collisions)
@@ -135,7 +139,10 @@ def pack_level(level, config, sky, dest, rules, texture_limit=128):
                 render_points=points
                 if visible:
                     light=face.lightmap
-                    lm=store(('lm',light.id),lambda:Image.open(BytesIO(light.data)),True) if light else white
+                    chart=edge_charts.get(face.id)
+                    if chart:lm=store(chart.key,lambda:chart.image,True)
+                    elif light:lm=store(('lm',light.id),lambda:Image.open(BytesIO(light.data)),True)
+                    else:lm=white
                     base=material(mat);uv=[(c.uv.u,c.uv.v) for c in poly]
                     if light_volume or volumetric_material(mat.material_name):
                         # This RGB atlas encodes emitted light. Black texels add nothing.
@@ -151,8 +158,9 @@ def pack_level(level, config, sky, dest, rules, texture_limit=128):
                         else:raise ValueError((category,rule.alpha_reference))
                     if category=='graffiti':base|=0x2000
                     batch=batches[base,lm,owner]
-                    encoded=[struct.pack('<7f',*p,*tc,c.lightmap_uv.u,c.lightmap_uv.v)
-                             for p,tc,c in zip(render_points,uv,poly,strict=True)]
+                    light_uv=chart.uv(points) if chart else [(c.lightmap_uv.u,c.lightmap_uv.v) for c in poly]
+                    encoded=[struct.pack('<7f',*p,*tc,*lc)
+                             for p,tc,lc in zip(render_points,uv,light_uv,strict=True)]
                     triangles=b''.join(encoded[a]+encoded[b]+encoded[c] for a,b,c in indices)
                     batch.extend(triangles)
                     if 'siren02' in mat.material_name.casefold():

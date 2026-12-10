@@ -42,6 +42,43 @@ static void reset(void){
 }
 static int endpoints(const char *stage){
     unsigned checked=0,callbacks=0;
+    unsigned previews=0,teleports=0;
+    for(unsigned id=0;id<director.count;id++){
+        const EntityDef *d=prog.def+id;
+        if(d->prop==DIRECTOR_NONE)continue;
+        for(unsigned j=d->first_event;j<d->first_event+d->events;j++){
+            const Event *e=prog.events+j;
+            if(e->type!=EV_ARRIVE)continue;
+            for(unsigned k=e->first;k<e->first+e->count;k++){
+                const Message *m=prog.messages+k;
+                unsigned item=lookup(m->target);
+                if(strcmp(director_text(m->op),"li_activatelevelitem") || !m->count ||
+                   !truth(director_text(m->args[0])) || item>=director.count || !(prog.def[item].flags&2))continue;
+                for(unsigned clip=d->first_clip;clip<d->first_clip+d->clips;clip++){
+                    if(prog.clips[clip].name!=e->key)continue;
+                    reset();EntityState *s=director.state+id;
+                    s->clip=s->pose_clip=clip;s->reverse=false;
+                    if(e->condition!=DIRECTOR_NONE)s->state=e->condition;
+                    director.state[item].enabled=false;
+                    if(director_item_preview(item)!=motion[d->prop].panel || director.state[item].enabled)return 5;
+                    s->reverse=true;if(director_item_preview(item))return 5;
+                    s->clip=DIRECTOR_NONE;if(director_item_preview(item))return 5;
+                    previews++;
+                }
+            }
+        }
+    }
+    for(unsigned k=0;k<prog.h.messages;k++){
+        const Message *m=prog.messages+k;
+        if(strcmp(director_text(m->op),"c_teleport") || !m->count)continue;
+        reset();unsigned id=lookup(m->target),dest=lookup(m->args[0]);
+        if(id>=director.count || dest>=director.count)continue;
+        director.state[id].target=0;
+        execute(m,id);
+        if(director.state[id].target!=DIRECTOR_NONE)return 6;
+        teleports++;
+    }
+    printf("ITEM_PREVIEWS\t%s\t%u\tTELEPORT_ORDERS\t%u\n",stage,previews,teleports);
     for(unsigned id=0;id<director.count;id++){
         const EntityDef *d=director.def+id;
         if(d->prop==DIRECTOR_NONE)continue;

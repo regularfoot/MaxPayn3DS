@@ -3,6 +3,18 @@
 #include <stdbool.h>
 #include <math.h>
 
+// Stencil-only projections for the part of an opening between the eye and
+// the normal near plane. Each maps clip Z to scale * (Z + offset * W).
+typedef struct {float scale,offset;} ApertureDepth;
+#define APERTURE_DEPTH_RANGES {{.25f,.998f},{.0001f,1.f}}
+
+// Keep the near rectangle inside the camera sweep when scripts widen the
+// lens. Citro3D's stereo translation is also scaled by tan(fov/2) in world
+// space, so use the same correction for eye spacing, preserving convergence.
+static inline float camera_lens_scale(float normal,float fov){
+    return fov>normal?tanf(normal*.5f)/tanf(fov*.5f):1.f;
+}
+
 // The fog table has just 128 intervals. With an 8 cm near plane,
 // perspective depth packs everything beyond about 10 m into one interval.
 // Use linear eye depth for finite geometry when it samples the fog ramp better.

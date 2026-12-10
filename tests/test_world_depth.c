@@ -9,7 +9,39 @@ static float sampled(float z,float n,float f,float start,float end,bool linear){
     float b=fog_clear(fog_distance((index+1)/128,n,f,linear),start,end);
     return a+(b-a)*(d-index);
 }
+static void test_aperture_overlap(void){
+    const ApertureDepth ranges[]=APERTURE_DEPTH_RANGES;
+    // Allow a guard band at both clip boundaries. The previous projection
+    // alone misses the strip around Z/W = -1 observed at a bedroom doorway.
+    const float guard=1.f/4096;
+    for(float depth=.9998f;depth<4000;depth*=1.0001f){
+        bool covered=false;
+        for(unsigned i=0;i<sizeof ranges/sizeof ranges[0];i++){
+            float z=ranges[i].scale*(ranges[i].offset-depth);
+            if(z>=-1+guard && z<=-guard)covered=true;
+        }
+        assert(covered);
+    }
+    // Away from the seam only the normal depth-tested pass may reveal a
+    // neighbouring room behind doors, walls or railings.
+    for(unsigned i=0;i<sizeof ranges/sizeof ranges[0];i++)
+        assert(ranges[i].scale>0 && ranges[i].offset>.997f);
+}
+static void test_wide_lens(void){
+    const float rad=3.14159265f/180,normal=62*rad;
+    assert(camera_lens_scale(normal,normal)==1);
+    assert(camera_lens_scale(normal,normal*.5f)==1);
+    for(unsigned degrees=63;degrees<=155;degrees++){
+        float fov=degrees*rad,k=camera_lens_scale(normal,fov);
+        float half_height=.08f*k*tanf(fov*.5f);
+        float half_width=(.08f+.032f)*k*tanf(fov*.5f)*400/240;
+        assert(k>0 && k<1 && half_height<.08f && half_width<.12f);
+        assert(fabsf(half_height-.08f*tanf(normal*.5f))<.00001f);
+    }
+}
 int main(void){
+    test_aperture_overlap();
+    test_wide_lens();
     assert(fog_use_linear(.08f,291,0,85));
     assert(sampled(48,.08f,291,0,85,false)<.17f);
     assert(fabsf(sampled(48,.08f,291,0,85,true)-37.f/85)<.0001f);

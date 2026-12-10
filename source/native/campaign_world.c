@@ -1298,13 +1298,18 @@ void draw_aperture(int uniform,const C3D_Mtx *view,unsigned first,unsigned count
     C3D_DepthTest(true,world_compare(),0);
     C3D_DrawArrays(GPU_TRIANGLES,first,count);
     if(!crosses_near)return;
-    // The world clips at z = -w. Mark the rest of the opening between that
-    // plane and the eye without changing its projected outline or writing depth.
+    // At Z = -W the old eye projection put the seam exactly at Z' = 0.
+    // On PICA this can leave a wide unmarked stripe across the next room.
+    // Overlap the normal pass by 0.2% of near depth, then cover the last
+    // few millimetres up to the eye. Only stencil changes, never world depth.
+    static const ApertureDepth ranges[]=APERTURE_DEPTH_RANGES;
     C3D_Mtx near=*view;
-    near.r[2]=FVec4_Scale(FVec4_Add(view->r[2],view->r[3]),.0001f);
-    C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,uniform,&near);
     C3D_DepthTest(true,GPU_ALWAYS,0);
-    C3D_DrawArrays(GPU_TRIANGLES,first,count);
+    for(unsigned i=0;i<sizeof ranges/sizeof ranges[0];i++){
+        near.r[2]=FVec4_Scale(FVec4_Add(view->r[2],FVec4_Scale(view->r[3],ranges[i].offset)),ranges[i].scale);
+        C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,uniform,&near);
+        C3D_DrawArrays(GPU_TRIANGLES,first,count);
+    }
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,uniform,view);
 }
 static bool portal_mask(const StageRoom *room,const Aperture *a,int loc,const C3D_Mtx *view,Point eye,unsigned tag,unsigned parent_mask,

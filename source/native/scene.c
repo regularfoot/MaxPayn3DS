@@ -383,6 +383,14 @@ void scene_pause_step(PauseCamera *o,float dt,CameraTrace trace){
 void scene_camera(Camera *c,const Player *p,float dt){
     scene_camera_sweep(c,p,dt,scene_trace);
 }
+bool scene_camera_hides_player(const Camera *camera,const Player *player){
+    if(camera->distance<=.40f)return true;
+    // Looking up against a wall can put the eye inside the coat even when
+    // the arm is long enough. Measure clearance along the body as well.
+    Point d=add(camera->eye,player->position,-1);
+    d.y-=fminf(player->crouched?1.02f:1.55f,fmaxf(.35f,d.y));
+    return dot(d,d)<.36f*.36f;
+}
 // Probe through the clearance margin so a wall entering the end of the
 // arm shortens it continuously. Return the usable fraction of this ray.
 static float follow_clear(Point pivot,Point arm,Point right,Point up,CameraTrace trace){
@@ -621,7 +629,7 @@ bool scene_wall_overlap(unsigned first,unsigned count,const Player *body,bool ai
 }
 static bool try_step_lift(Player *body,float x,float z,bool airborne,bool *player_airborne,bool edge_step) {
     Point *p=&body->position;
-    float floor_y=-INFINITY,edge_floor=-INFINITY;bool blocked=false;
+    float floor_y=-INFINITY,edge_floor=-INFINITY;bool blocked=false,floor_flat=false;
     float lo_x=fminf(x,p->x)-.22f,hi_x=fmaxf(x,p->x)+.22f;
     float lo_z=fminf(z,p->z)-.22f,hi_z=fmaxf(z,p->z)+.22f;
     LocalSet *near=local_blocks((Point){lo_x,p->y-SCENE_STEP_DOWN-.01f,lo_z},(Point){hi_x,p->y+1.7f,hi_z});
@@ -671,7 +679,7 @@ static bool try_step_lift(Player *body,float x,float z,bool airborne,bool *playe
                 float y=a.y+u*(b.y-a.y)+v*(c.y-a.y);
                 if(y<=p->y+(airborne?.20f:.32f)){
                     if(edge)edge_floor=fmaxf(edge_floor,y);
-                    else floor_y=fmaxf(floor_y,y);
+                    else if(y>floor_y){floor_y=y;floor_flat=t->normal_y>.99f;}
                 }
             }
         } else if (fabsf(t->normal_y)<.62f) {
@@ -684,7 +692,10 @@ static bool try_step_lift(Player *body,float x,float z,bool airborne,bool *playe
     }
     // On a continuous incline the centre gives the tread height. A neighbouring
     // triangle's higher corner should only support the foot over a gap.
-    if(floor_y<p->y-SCENE_STEP_DOWN)floor_y=fmaxf(floor_y,edge_floor);
+    // A lower floor or kill detector must not steal support while a foot
+    // still overlaps the current flat ledge. Keep the centre on slopes.
+    bool ledge=floor_flat && p->y-floor_y>.08f && fabsf(edge_floor-p->y)<.02f;
+    if(floor_y<p->y-SCENE_STEP_DOWN || ledge)floor_y=fmaxf(floor_y,edge_floor);
     if(blocked){
         // Resolve the rounded capsule's lower edge onto a nearby ledge. Treating
         // the airborne body as a flat cylinder blocks the 1.5 m training wall

@@ -79,6 +79,7 @@ static void draw_queued(void){
                 C3D_AlphaBlend(GPU_BLEND_ADD,GPU_BLEND_ADD,GPU_SRC_ALPHA,additive?GPU_ONE:GPU_ONE_MINUS_SRC_ALPHA,GPU_ONE,GPU_ZERO);
                 if(world){
                     C3D_SetTexEnv(0,world_env);
+                    if(style==ALPHA_DECAL)C3D_TexEnvFunc(C3D_GetTexEnv(0),C3D_Alpha,GPU_MODULATE);
                     if(style==ALPHA_BEACON)C3D_TexEnvSrc(C3D_GetTexEnv(0),C3D_RGB,GPU_TEXTURE0,GPU_CONSTANT,GPU_PRIMARY_COLOR);
                 }else{
                     C3D_TexEnv *env=C3D_GetTexEnv(0);C3D_TexEnvInit(env);

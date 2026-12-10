@@ -8,6 +8,7 @@ on:
       - 'source/native/**'
       - 'VERSION'
       - 'tests/test_installer_image.py'
+      - 'tests/test_decal_fade.py'
       - '.github/workflows/installer.yml'
   pull_request:
   workflow_dispatch:
@@ -30,9 +31,12 @@ jobs:
           call Install-Windows.bat --check-tools <nul
           if errorlevel 1 exit /b 1
           .installer\python\Scripts\python.exe tests\test_installer_image.py
+          if errorlevel 1 exit /b 1
+          .installer\python\Scripts\python.exe tests\test_decal_fade.py
       - name: macOS launcher and conversion imports
         if: runner.os == 'macOS'
         shell: bash
         run: |
           printf '\n' | bash Install-macOS.command --check-tools
           .installer/python/bin/python tests/test_installer_image.py
+          .installer/python/bin/python tests/test_decal_fade.py

@@ -82,6 +82,15 @@ def verify(source, assets, jobs):
                         '-lm', '-o', rules], check=True)
         subprocess.run([rules], cwd=folder, check=True)
         print('Chapter limits, unlocks and recovery of timed records verified')
+        exits = folder / 'exit-contacts'
+        subprocess.run([os.environ.get('CC','cc'), '-std=c11', '-O2', '-Wall', '-Wextra',
+                        '-I'+str(native), project/'tests/native_exit_contact_probe.c',
+                        *(native/(name+'.c') for name in ('campaign_bounds','pose_bank','camera_path','save')),
+                        '-lm', '-o', exits], check=True)
+        result = subprocess.run([exits, assets, *(p.stem for p in sorted(assets.glob('*.evt')))],
+                                check=True, capture_output=True, text=True, timeout=120)
+        lines = result.stdout.splitlines()
+        print('\n'.join(lines[:3] + lines[-1:]))
         runner = folder / 'story'
         subprocess.run([os.environ.get('CC','cc'), '-std=c11', '-O2', '-I'+str(native), project/'tests/native_campaign_story.c',
                         native/'director.c', native/'campaign_nav.c', native/'campaign_bounds.c', native/'pose_bank.c', native/'camera_path.c', native/'save.c',

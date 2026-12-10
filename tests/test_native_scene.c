@@ -387,6 +387,19 @@ static bool open_camera(Point start,Point dir,float length,Hit *hit){
     follow_probes++;return false;
 }
 static void test_follow_camera(void){
+    // At a steep upward pitch the arm clears the shoulder but the lens
+    // cuts the back of the coat. Keep a clear over-the-shoulder view visible.
+    Player standing={0};
+    Camera close={.distance=.427f,.eye={.091f,1.116f,.285f}};
+    assert(scene_camera_hides_player(&close,&standing));
+    close.eye=(Point){.274f,1.574f,.277f};
+    assert(!scene_camera_hides_player(&close,&standing));
+    close.eye=(Point){0,1.57f,.15f};
+    assert(scene_camera_hides_player(&close,&standing));
+    standing.crouched=true;
+    assert(!scene_camera_hides_player(&close,&standing));
+    close.eye.y=.83f;
+    assert(scene_camera_hides_player(&close,&standing));
     // A fast turn must stay behind the player and use one five-ray sweep.
     Player p={0};Camera c={0};
     scene_camera_sweep(&c,&p,0,open_camera);
@@ -414,6 +427,25 @@ static void test_follow_camera(void){
     scene_scope(&c,&p);p.crouched=true;
     scene_camera_sweep(&c,&p,1.f/60,open_camera);
     assert(fabsf(c.eye.y-9.06f)<.001f && c.eye.z<-2.24f);
+}
+static void test_narrow_ledge_support(void){
+    // A lower detector is only 25 cm below the nightmare tread. Its height
+    // must not replace the tread while the capsule still overlaps an edge.
+    const Triangle geometry[]={
+        {{-3,1,-.125f},{3,1,-.125f},{3,1,.125f},1},
+        {{-3,1,-.125f},{3,1,.125f},{-3,1,.125f},1},
+        {{-3,.75f,-3},{3,.75f,-3},{3,.75f,3},1},
+        {{-3,.75f,-3},{3,.75f,3},{-3,.75f,3},1}
+    };
+    assert(scene_open(geometry,4));
+    Player p={.position={0,1,0}};Jump jump={0};
+    scene_move_player(&p,&jump,0,.18f,1.f/60,false);
+    assert(fabsf(p.position.y-1)<.001f && !jump.airborne);
+    scene_move_player(&p,&jump,0,.10f,1.f/60,false);
+    assert(fabsf(p.position.y-1)<.001f && !jump.airborne);
+    scene_move_player(&p,&jump,0,.20f,1.f/60,false);
+    assert(p.position.y<.8f);
+    scene_close();
 }
 static bool boxed_camera(Point start,Point dir,float length,Hit *hit){
     (void)start;(void)dir;
@@ -566,6 +598,7 @@ static void test_local_candidates(void){
 }
 
 int main(void) {
+    test_narrow_ledge_support();
     test_local_candidates();
     // A six-metre fall trigger below the Part II bridge must not reach its deck.
     assert(!trigger_contact((Point){-27.375f,-2.1f,2.48255f},(Point){-27.375f,-8.74985f,2.48255f},6));

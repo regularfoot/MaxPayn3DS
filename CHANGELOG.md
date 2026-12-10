@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.2.9 — 2026-12-10
+
+### Camera and rendering
+
+- Fix geometry intruding into the view when Max has a wall behind him or the camera crosses a room opening. Overlapping stencil passes cover the near-plane seam without changing world depth.
+- Keep the widened gameplay lens within the camera's collision clearance, including stereo. Hide Max's body when the camera enters his coat; authored cinematic cameras retain their framing.
+- Soften the exposed edges of horizontal nightmare blood surfaces, including the cradle platform. Small alpha charts preserve the original texture, lighting and collision geometry, with no fade across internal triangle seams or joins to the narrow trail. The established Alpha Order and campaign sky fog remain in use.
+- Keep restored nightmare-trail collision separate from its original transparent drawing material.
+
+### Campaign interactions
+
+- Show a container's contents as its opening animation begins. The original script still decides when the items can be collected.
+- Keep Max supported while his feet overlap a narrow flat ledge instead of snapping him onto a nearby lower surface. This improves the final thin trail in the second nightmare; stepping beyond the edge still starts a fall.
+- Clear old movement targets and patrol routes on scripted teleports. This fixes Max walking down the subway corridor while drawing his pistols in the corpse-discovery scene, and applies to reused cinematic characters elsewhere.
+- Fix the terminal door after the fire valve in `p3_l2b-1`. Small floor-level exit sensors now recognize standing contact and run their original transition scripts. A scan of all 69 maps identified 21 qualifying sensors. Damage zones, one-way closures and larger exit sensors keep their existing contact ranges.
+
+### Updating and validation
+
+- Rebuild with the Windows or macOS launcher to include the new level conversion and English/Russian port engines. Existing saves and settings remain compatible.
+- The tester confirmed the near-wall camera fix, immediate container contents, nightmare footing and the terminal-door transition on a physical 3DS. The console-tested English build is retained locally for comparison.
+- Targeted Azahar checks covered the door from the console save on Old and New profiles, camera clipping and blood edges. Three original floor-exit chains pass standing, crouched, disabled, wrong-room and separation checks. Native checks also passed all 67 campaign transitions, 69 level openings and 15,306 forward/reverse animation-endpoint cases, including pause/resume. These are script-completion checks, not a visual audit of every cutscene. The new blood-edge appearance is awaiting physical-console confirmation.
+
 ## 0.2.8 — 2026-12-09
 
 ### Performance and cameras

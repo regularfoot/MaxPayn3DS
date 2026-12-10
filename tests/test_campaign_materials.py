@@ -121,8 +121,10 @@ def verify(job):
                 special.add(owner);continue
             solid_channels=bytearray()
             for poly in mesh.polygons.polygons:
-                mat=poly.material;category=by_id[poly.id] if owner<0 else mat.category_name.lower()
+                mat=poly.material;category=mat.category_name.lower()
                 rule=rules[category]
+                collision_category=by_id[poly.id] if owner<0 else category
+                collision_rule=rules[collision_category]
                 coords=mesh.texture_vertices.texture_vertices[poly.texture_vertex_idx:poly.texture_vertex_idx+poly.num_vertices]
                 pts=np.asarray([xyz(mesh.vertices.vertices[c.vertex_idx]) for c in coords]).reshape(-1,3)
                 if owner>=0:
@@ -132,11 +134,11 @@ def verify(job):
                 # Compare the new support to the original surface itself,
                 # including its exact outline. A rectangular bridge could
                 # pass a triangle-count check while filling real gaps.
-                if owner<0 and category!=mat.category_name.lower() and poly.id not in represented:
-                    assert rule.channels & 1 and rule.depth_write and poly.normal[1]>.99
+                if owner<0 and collision_category!=category and poly.id not in represented:
+                    assert collision_rule.channels & 1 and collision_rule.depth_write and poly.normal[1]>.99
                     for a,b,c in indices:
                         restored.extend(struct.pack('<10f',*pts[a],*pts[b],*pts[c],poly.normal[1]))
-                    channels[-1]+=bytes([rule.channels])*tris
+                    channels[-1]+=bytes([collision_rule.channels])*tris
                 if solid and tris:
                     triangles=pts[indices]
                     valid=np.linalg.norm(np.cross(triangles[:,1]-triangles[:,0],triangles[:,2]-triangles[:,0]),axis=1)>1e-7

@@ -213,7 +213,7 @@ static void action(unsigned id,const char *op,const char *const *args,unsigned c
         ActorExtra *extra=visuals+id;
         if(!strcmp(op,"c_teleport")){
             extra->jump=(Jump){0};extra->air_velocity=(HorizontalVelocity){0};
-            extra->dodge_remaining=0;
+            extra->dodge_remaining=0;extra->patrol_count=0;extra->waypoint=0;
         }
         if(!strcmp(op,"c_patrol") && count>1){
             extra->patrol_count=0;extra->waypoint=0;
@@ -1148,7 +1148,7 @@ static void retail_motion(unsigned slot,unsigned id,const Animation *a,const Pla
 }
 static const char *world_item(unsigned id,const char **category) {
     const EntityDef *def=director.def+id;const EntityState *actor=director.state+id;
-    if(!actor->enabled || campaign_first_view(actor->room)==255) return NULL;
+    if((!actor->enabled && !director_item_preview(id)) || campaign_first_view(actor->room)==255) return NULL;
     const char *name=director_text(def->model);
     if(def->flags&2) {*category="items";return name;}
     if((def->flags&4) && !strcmp(name,"rat")) {*category="cast";return name;}

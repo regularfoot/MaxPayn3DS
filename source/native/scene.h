@@ -45,6 +45,7 @@ void scene_clip_camera(Camera *camera,Point pivot,CameraTrace trace);
 void scene_camera_sweep(Camera *c,const Player *p,float dt,CameraTrace trace);
 void scene_camera_converge(Camera *camera,const Player *player,float distance,float weight);
 void scene_camera(Camera *camera,const Player *p,float dt);
+bool scene_camera_hides_player(const Camera *camera,const Player *player);
 // Presentation only: the subject and simulation remain frozen while this runs.
 typedef struct {
     Camera view;

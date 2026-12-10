@@ -40,7 +40,7 @@ typedef struct {
     PushDoor *doors;unsigned door_count;
     uint32_t mesh_contacts[CAMPAIGN_PROPS/32];
     uint8_t *contacts;
-    bool *scripted_wakeup;
+    bool *scripted_wakeup,*transition_contacts;
     unsigned nonreactive;
     unsigned character_count,trigger_count,use_count;
     uint16_t activator,activator_name,pose_key[16];
@@ -156,7 +156,7 @@ void director_close(void) {
     free(prog.text_slots);free(prog.by_name);free(director.state);free(director.requires_combat_target);free(prog.scripted_wakeup);
     free_combatants();
     free(prog.doors);free(prog.characters);free(prog.contact_triggers);free(prog.contacts);free(prog.use_triggers);free(prog.pose_started);
-    free(prog.trajectory_triggers);
+    free(prog.trajectory_triggers);free(prog.transition_contacts);
     free(prog.transform);free(prog.tracks);free(prog.frames);
     director=(Director){0};prog=(Program){0};
 }
@@ -188,6 +188,27 @@ static unsigned push_leaf(const EntityDef *d){
     return DIRECTOR_NONE;
 }
 static bool truth(const char *s) {return !strcmp(s,"true") || atoi(s)!=0;}
+static uint16_t lookup(uint16_t id);
+bool director_item_preview(unsigned item){
+    if(item>=director.count || !(prog.def[item].flags&2) || director.state[item].enabled)return false;
+    for(unsigned id=0;id<director.count;id++){
+        const EntityState *st=director.state+id;
+        const EntityDef *d=prog.def+id;
+        if(d->prop==DIRECTOR_NONE || !motion[d->prop].panel || st->clip==DIRECTOR_NONE || st->reverse)continue;
+        const AnimationClip *clip=prog.clips+st->clip;
+        for(unsigned j=d->first_event;j<d->first_event+d->events;j++){
+            const Event *event=prog.events+j;
+            if(event->type!=EV_ARRIVE || event->key!=clip->name ||
+               (event->condition!=DIRECTOR_NONE && event->condition!=st->state))continue;
+            for(unsigned k=event->first;k<event->first+event->count;k++){
+                const Message *m=prog.messages+k;
+                if(m->count && !strcmp(director_text(m->op),"li_activatelevelitem") &&
+                   truth(director_text(m->args[0])) && lookup(m->target)==item)return true;
+            }
+        }
+    }
+    return false;
+}
 static bool damaging_event(const EntityDef *d,unsigned key,bool lethal_only){
     unsigned activator=text_id("activator"),player=text_id("player"),kill=text_id("c_kill"),
              damage=text_id("c_causedamage"),health=text_id("c_sethealth");
@@ -203,6 +224,34 @@ static bool damaging_event(const EntityDef *d,unsigned key,bool lethal_only){
             const char *arg=director_text(m->args[0]);
             float amount=strtof(arg,&end);
             if(end!=arg && !*end && (m->op==damage?amount>0:amount<=0))return true;
+        }
+    }
+    return false;
+}
+// Some level exits use a small player sensor at floor height. A torso sphere
+// cannot reach it even with Max standing directly over it. Recognize actual
+// transition commands (including their finite DO timers), not entity names.
+// Keep hazard and ordinary contact ranges unchanged: their authored spheres
+// deliberately sit below bridges or on the far side of one-way boundaries.
+static bool transition_event(unsigned id,unsigned type,unsigned key,unsigned depth){
+    if(id>=director.count || depth>6)return false;
+    const EntityDef *d=prog.def+id;
+    for(unsigned i=d->first_event;i<d->first_event+d->events;i++){
+        const Event *e=prog.events+i;
+        if(e->type!=type || e->key!=key)continue;
+        for(unsigned j=e->first;j<e->first+e->count;j++){
+            const Message *m=prog.messages+j;
+            const char *op=director_text(m->op);
+            if((!strcmp(op,"gm_init") && m->count) || !strcmp(op,"gm_sendendofgamemessages"))return true;
+            if(strcmp(op,"do_animate") || !m->count)continue;
+            unsigned target=prog.by_name[m->target];
+            if(target>=director.count || prog.def[target].prop==DIRECTOR_NONE)continue;
+            const EntityDef *timer=prog.def+target;
+            for(unsigned k=timer->first_clip;k<timer->first_clip+timer->clips;k++){
+                if(prog.clips[k].name!=m->args[0])continue;
+                if(transition_event(target,EV_LEAVE,m->args[0],depth+1) ||
+                   transition_event(target,EV_ARRIVE,m->args[0],depth+1))return true;
+            }
         }
     }
     return false;
@@ -399,7 +448,8 @@ bool director_open(const char *stage,DirectorAction action,FILE *journal) {
         if(!prog.trajectory_triggers)goto fail;
     }
     prog.doors=calloc(prog.trigger_count+1,sizeof(*prog.doors));
-    if(!prog.doors || !prog.use_triggers || !prog.characters || !prog.contact_triggers || !prog.contacts) goto fail;
+    prog.transition_contacts=calloc(h->entities,sizeof(*prog.transition_contacts));
+    if(!prog.doors || !prog.use_triggers || !prog.characters || !prog.contact_triggers || !prog.contacts || !prog.transition_contacts) goto fail;
     for(unsigned i=0;i<h->strings;i++){
         if(prog.by_name[i]!=DIRECTOR_NONE)continue;
         char *name=prog.strings+prog.offsets[i],*ext=strrchr(name,'.');
@@ -412,7 +462,13 @@ bool director_open(const char *stage,DirectorAction action,FILE *journal) {
         }
     }
     unsigned c=0,t=0,u=0,v=0;
+    unsigned activate=text_id("t_activate");
     for(unsigned i=0;i<h->entities;i++) {
+        // Only extend sensors too small to reach the standing torso from the
+        // floor. Already reachable exit spheres retain their existing timing.
+        if((prog.def[i].trigger==1 || prog.def[i].trigger==3) && prog.def[i].radius+.38f<.9f)
+            prog.transition_contacts[i]=!damaging_event(prog.def+i,activate,false) &&
+                transition_event(i,EV_ENTITY,activate,0);
         if(prog.def[i].flags&4) prog.characters[c++]=i;
         if(prog.def[i].trigger==0)prog.use_triggers[u++]=i;
         if(prog.def[i].trigger==2)prog.trajectory_triggers[v++]=i;
@@ -661,6 +717,9 @@ static void execute(const Message *m,unsigned owner) {
                 EntityState *to=director.state+dest;
                 Point front;director_pose(dest,&st->position,&front,NULL);
                 st->room=to->room;st->yaw=atan2f(front.x,front.z);
+                // A teleport begins a new placement, including when a stand-in
+                // actor is reused by another cinematic. Discard its old GoTo.
+                st->target=DIRECTOR_NONE;
             }
         } else if(!strcmp(op,"c_pickupweapon") || !strcmp(op,"c_removeallweapons")) {st->weapon=arg0;select_pose(target,false);}
         else if(!strcmp(op,"c_setidle")) {
@@ -1022,6 +1081,8 @@ bool director_player(Player *p,unsigned room,bool use) {
         Point body=contact;if(p->crouched)body.y-=.425f;
         bool inside=d->trigger==0?horizontal<=d->radius+1.1f && fabsf(y)<d->radius+1.0f:
             trigger_contact(body,pos,d->radius);
+        if(!inside && prog.transition_contacts[i])
+            inside=trigger_capsule(body,p->crouched?.95f:1.65f,.38f,pos,d->radius);
         bool facing=x*sinf(p->yaw)+z*cosf(p->yaw)>horizontal*.68f;
         if(d->trigger==3 && d->radius<=.15f && horizontal<2 && fabsf(y)<1.5f){
             for(unsigned j=0;j<prog.door_count;j++){

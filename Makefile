@@ -66,6 +66,7 @@ test: build/host/test-particle-share build/host/test-world-depth build/host/test
 	python3 tests/test_voice_bank.py
 	python3 tests/test_comic_audio.py
 	python3 tests/test_kf2_primitives.py
+	$(ASSET_PYTHON) tests/test_decal_fade.py
 
 .PHONY: native-full
 GAME_DISC ?= game

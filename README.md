@@ -2,9 +2,9 @@
 
 **MaxPayn3DS** is a fan-made native Max Payne port for **Old 3DS and New 3DS**, playable through the Homebrew Launcher. This is an early-access port. You need your own supported Xbox copy.
 
-**Version 0.2.8** improves frame pacing, character animation performance and the follow, death and pause cameras. It fixes the red trail in the second nightmare, the burning restaurant escape, the drawbridge, the crane and the mansion door sequence. It also restores missing comic narration and corrects several lighting effects. [Full changelog](CHANGELOG.md)
+**Version 0.2.9** fixes geometry entering the camera near walls, delayed items in opening containers, footing on narrow nightmare trails and small level-exit sensors. It also softens the clipped edges of nightmare blood surfaces and stops stale movement orders from carrying characters through later cutscenes. [Full changelog](CHANGELOG.md)
 
-[Download 0.2.8](https://github.com/regularfoot/MaxPayn3DS/archive/refs/tags/v0.2.8.zip) · [Build on Windows or macOS](#easy-build--windows-and-macos)
+[Download 0.2.9](https://github.com/regularfoot/MaxPayn3DS/archive/refs/tags/v0.2.9.zip) · [Build on Windows or macOS](#easy-build--windows-and-macos)
 
 ![MaxPayn3DS on Nintendo 3DS](docs/maxpayn3ds-poster.png)
 
@@ -91,7 +91,7 @@ do not require administrator privileges or change system Python. Neither a
 compiler nor the 3DS SDK needs to be installed by the player: audited precompiled
 port code is included as a build input, without any Xbox resources.
 
-**Updating to 0.2.8** requires a fresh build because the 3DSX contains the converted levels, character models and audio tables. Extract the new release into a fresh folder, run the launcher with your disc image and replace only the game’s `.3dsx` and `.smdh` files on the SD card. Keep the existing saves and settings in `3ds/maxpayne/`. No original game data is included or downloaded by the scripts.
+**Updating to 0.2.9** requires a fresh build because the 3DSX contains the converted levels, character models and audio tables. Extract the new release into a fresh folder, run the launcher with your disc image and replace only the game’s `.3dsx` and `.smdh` files on the SD card. Keep the existing saves and settings in `3ds/maxpayne/`. No original game data is included or downloaded by the scripts.
 
 <a id="build-and-install"></a>
 
@@ -120,7 +120,7 @@ Use a separate checkout for each disc to keep the generated files separate. To c
 
 The campaign build writes `dist/native-full/3ds/maxpayne/maxpayne.3dsx`. Copy it to `3ds/maxpayne/maxpayne.3dsx` on your SD card and run it through the Homebrew Launcher. The game writes saves and settings beside the executable. Set `GAME_DISC` if you extracted the game to a different directory, and `ASSET_PYTHON` if your converters use a separate Python environment. The full 3DSX embeds your locally prepared game data.
 
-For a manual upgrade to 0.2.8, regenerate the native assets and campaign data using the commands above. If you use two voice languages, repeat the optional conversion below before the final build.
+For a manual upgrade to 0.2.9, regenerate the native assets and campaign data using the commands above. If you use two voice languages, repeat the optional conversion below before the final build.
 
 ### Optional second voice language
 
@@ -138,6 +138,8 @@ If your disc has English objective strings but you use a Russian interface, an o
 The second source must also be your own extracted Xbox copy. The voice packer converts its sound definitions and comic narration locally, adds language-marked audio variants, and deduplicates identical PCM data. No voice recordings, game tables, comics, or converted game data are supplied by this repository. For an English base with optional Russian speech, use `MP_LANG=en` and `VOICE_LANGUAGE=ru` with your Russian disc as `VOICE_DISC`. Re-run asset preparation when adding or changing a second voice source.
 
 ## Testing status
+
+For 0.2.9, the tester confirmed the near-wall camera fix, immediate container contents, improved nightmare footing and the previously blocked exit after the fire valve on a physical 3DS. Azahar checks covered the exit from the console save on both Old and New profiles, near-wall views and the softened blood edges. Native checks cover three original floor-level exits, 67 campaign transitions, all 69 level openings and 15,306 animation-endpoint cases. The blood-edge appearance still needs physical-console confirmation; script checks do not establish the visual correctness of every cutscene. See the [changelog](CHANGELOG.md) for details.
 
 For 0.2.8, automated checks cover all 67 campaign transitions, both nightmare trails and all 47 converted character bodies. Targeted Azahar replays also check frame timing and save restoration. Performance on a physical Old or New 3DS can differ. See the [changelog](CHANGELOG.md) for the scope of testing.
 

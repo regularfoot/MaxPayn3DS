@@ -45,6 +45,7 @@ static bool initialized, program_ready;
 static int projection_location;
 static C3D_Mtx projection,monoscopic_projection;
 static float near_clip,far_clip;
+static const float normal_fov=C3D_AngleFromDegrees(62);
 static bool skyline;
 static C3D_AttrInfo world_attr,actor_attr,skin_attr,effect_attr;
 static C3D_BufInfo world_binding,clear_binding;
@@ -252,7 +253,7 @@ static bool renderer_open(RoomId first,const char *stage,Player *player,bool you
     C3D_TexEnvFunc(env,C3D_RGB,GPU_MODULATE);
     C3D_TexEnvFunc(env,C3D_Alpha,GPU_REPLACE);
     C3D_TexEnvScale(env,C3D_RGB,GPU_TEVSCALE_1);
-    Mtx_PerspTilt(&projection,C3D_AngleFromDegrees(62),400.f/240.f,near_clip,far_clip,true);
+    Mtx_PerspTilt(&projection,normal_fov,400.f/240.f,near_clip,far_clip,true);
     return true;
 fail:
     room_close();
@@ -262,7 +263,7 @@ fail:
 void room_motion_range(float travel){
     // Preserve depth precision indoors while allowing rail traffic at its authored distance.
     far_clip=fmaxf(far_clip,fminf(2400.f,135.f+travel));
-    Mtx_PerspTilt(&projection,C3D_AngleFromDegrees(62),400.f/240.f,near_clip,far_clip,true);
+    Mtx_PerspTilt(&projection,normal_fov,400.f/240.f,near_clip,far_clip,true);
 }
 bool room_load(RoomId first) {return renderer_open(first,NULL,NULL,first>=HOME);}
 bool room_campaign(const char *stage,Player *player,bool young) {return renderer_open(START_ROOM,stage,player,young);}
@@ -584,7 +585,7 @@ static void render_frame(const Player *p,const Animation *anim,const Camera *cam
         bool cinematic=!mission && (!director.controls || director.path.path!=DIRECTOR_NONE || director.state[0].room!=campaign_room_id());
         if(!i && cinematic){
             if(campaign_first_view(director.state[0].room)==255)continue;
-        }else if((!i && camera->distance<=.40f) || depth< -2.5f)continue;
+        }else if((!i && scene_camera_hides_player(camera,p)) || depth< -2.5f)continue;
         if(!old_model)actor_set_light(i,mission?room_model_light(mission->room,body,false,false):campaign_model_light(i));
         actor_prepare(i?&cast[i-1].animation:anim,body->pitch,i,mission && (i?!cast[i-1].unarmed:!unarmed),now);
         visible|=1u<<i;
@@ -601,8 +602,10 @@ static void render_frame(const Player *p,const Animation *anim,const Camera *cam
     Mtx_LookAt(&view,eye,aim,FVec3_New(camera->up.x,camera->up.y,camera->up.z),true);
     float scale=(mission || director.state[0].dead)?1:presentation_value(presentation.fov);
     float clip=mission?near_clip:cinematic_near_clip();
-    float fov=fminf(C3D_AngleFromDegrees(155),C3D_AngleFromDegrees(62)*scale);
+    float fov=fminf(C3D_AngleFromDegrees(155),normal_fov*scale);
     if (zoom>1) fov=2*atanf(tanf(fov*.5f)/zoom);
+    float lens_scale=!mission && !skyline && director.controls?camera_lens_scale(normal_fov,fov):1.f;
+    clip*=lens_scale;
     Mtx_PerspTilt(&monoscopic_projection,fov,400.f/240.f,clip,far_clip,true);
     unsigned first_eye_words=0;
     if (stereo_active) {
@@ -613,7 +616,7 @@ static void render_frame(const Player *p,const Animation *anim,const Camera *cam
                 first_eye_words=gpuCmdBufOffset;
                 C3D_FrameSplit(GX_CMDLIST_FLUSH);
             }
-            float iod=(side?1.f:-1.f)*.064f*slider/zoom;
+            float iod=(side?1.f:-1.f)*.064f*slider*lens_scale/zoom;
             Mtx_PerspStereoTilt(&lens,fov,400.f/240.f,clip,far_clip,iod,zoom>1?SCOPE_FOCUS:STEREO_FOCUS,true);
             draw_eye(side?right_target:target,&lens,&view,clip,p,anim,mission,cast,unarmed,visible,fx);
         }

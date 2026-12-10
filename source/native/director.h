@@ -64,6 +64,8 @@ static inline bool director_needs_target(unsigned id){
     return director.requires_combat_target && director.requires_combat_target[id] && director.state[id].aim>=director.count;
 }
 bool director_has_text(const char *name);
+// Render a container's contents while its opening animation still gates pickup.
+bool director_item_preview(unsigned item);
 const char *director_particle_bone(unsigned owner,const char *effect);
 float director_prop_travel(void);
 unsigned director_find(const char *name);
