@@ -6,7 +6,7 @@
 
 [Download 0.4.0](https://github.com/regularfoot/MaxPayn3DS/archive/refs/tags/v0.4.0.zip) · [Build on Windows or macOS](#easy-build--windows-and-macos)
 
-![MaxPayn3DS on Nintendo 3DS](docs/maxpayn3ds-poster.png)
+![MaxPayn3DS — a comic portrait of Max beside subway and shoot-dodge gameplay screenshots](docs/maxpayn3ds-poster.png)
 
 This project is intended for personal use with data from your own copy of Max Payne for Xbox. Build locally from your supported PAL or NTSC disc image. Keep the resulting game data and 3DSX for your own use.
 
