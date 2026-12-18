@@ -25,6 +25,27 @@ _Static_assert(sizeof(ParticleLayer)==552 && sizeof(ParticleGroup)==12,"Xbox emi
 static inline float particle_lerp(float a,float b,float t){return a+(b-a)*t;}
 // RPS stores a gravity multiplier, like the projectile database, not m/s².
 static inline float particle_vertical_step(float velocity,float gravity,float dt){return velocity-9.81f*gravity*dt;}
+// Sample a large upright weather box around the viewer in emitter space.
+// The volume is fixed to the map. Only new particles use these bounds.
+static inline bool snow_span(float first,float last,float eye,float *lo,float *hi){
+    *lo=fmaxf(fminf(first,last),eye-7.5f);
+    *hi=fminf(fmaxf(first,last),eye+7.5f);
+    return *hi>*lo;
+}
+// Slow snowfall uses quadratic drag scaled by diameter. Start partway
+// through the fall after entering a room or restoring a checkpoint.
+static inline float snow_fall(float gravity,float drag,float age,float *speed){
+    float g=9.81f*gravity;
+    if(drag<.0001f || g<=0){
+        *speed=g*age;
+        return .5f*g*age*age;
+    }
+    float rate=sqrtf(g*drag),t=rate*age;
+    // log(cosh(t)) in a form that stays finite for long-lived flakes.
+    float decay=expf(-2*t);
+    *speed=g/rate*(1-decay)/(1+decay);
+    return (t+logf(.5f*(1+decay)))/drag;
+}
 // Integrate dv/dt = -k*v^p analytically; explicit Euler reverses a fast smoke
 // particle when its original resistance is high and the 3DS frame is long.
 static inline float particle_drag_speed(float speed,float diameter,const ParticleDrag *drag,float dt){

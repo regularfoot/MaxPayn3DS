@@ -53,6 +53,7 @@ void director_motion_guard(DirectorMotionBlocked guard);
 typedef bool (*DirectorContactFrame)(unsigned from,unsigned to,Point point,Point *mapped);
 void director_contact_frame(DirectorContactFrame frame);
 bool director_camera_overlay(unsigned prop);
+bool director_lethal_contact(unsigned prop);
 void director_tick(float dt);
 void director_camera_tick(float real);
 unsigned director_view_room(void);
@@ -67,6 +68,8 @@ static inline bool director_needs_target(unsigned id){
 bool director_has_text(const char *name);
 // Render a container's contents while its opening animation still gates pickup.
 bool director_item_preview(unsigned item);
+void director_support_item(unsigned item,unsigned prop);
+bool director_item_near(unsigned item,Point feet);
 const char *director_particle_bone(unsigned owner,const char *effect);
 float director_prop_travel(void);
 unsigned director_find(const char *name);
@@ -74,7 +77,9 @@ void director_transfer_weapon(const char *actor,const char *weapon);
 void director_event(unsigned entity,enum EventType event,const char *name);
 // Returns true if this press activated a use trigger, including one-shot triggers.
 bool director_player(Player *p,unsigned room,bool use);
-void director_activate_character(unsigned entity);
+bool director_player_move(Player *p,unsigned room,bool use,int panel);
+// True only when the activation event ran and may have changed the actor.
+bool director_activate_character(unsigned entity);
 void director_character_contacts(void);
 void director_pierce_prop(unsigned prop,unsigned owner,float damage);
 void director_trajectory(Point start,Point end,unsigned room,unsigned owner,bool continuing);

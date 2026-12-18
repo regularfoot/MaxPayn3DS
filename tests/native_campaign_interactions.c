@@ -117,6 +117,17 @@ static bool verify_window_activation(const char *stage){
 static bool verify_bridge_water_triggers(const char *stage){
     if(strcmp(stage,"p2_l2a-3"))return true;
     director_start();director.controls=true;
+    // The fence lock switches the sensor to its sole (already current)
+    // state. Removing the padlock without moving the gate traps the loot.
+    unsigned lock=director_find("::5::lock"),gate=director_find("::5::door"),sensor=director_find("::5::trigger");
+    if(lock>=director.count || gate>=director.count || sensor>=director.count ||
+       director.def[lock].prop>=CAMPAIGN_PROPS || !director.state[sensor].enabled ||
+       director.state[gate].clip!=DIRECTOR_NONE)return false;
+    director_pierce_prop(director.def[lock].prop,0,5);
+    if(!campaign_props[director.def[lock].prop].hidden || director.state[sensor].enabled ||
+       director.state[gate].clip==DIRECTOR_NONE){
+        fprintf(stderr,"Broken fence padlock did not release its gate\n");return false;
+    }
     unsigned water=director_find("::16_bridge::player collide trigger 02"),wait=director_find("::16_bridge::wait");
     if(water>=director.count || wait>=director.count){fprintf(stderr,"Bridge missing %u %u of %u\n",water,wait,director.count);return false;}
     for(unsigned i=1;i<director.count;i++)director.state[i].enabled=i==water;
@@ -143,6 +154,38 @@ static bool verify_bridge_water_triggers(const char *stage){
     return true;
 }
 
+static bool playing(unsigned id,const char *name){
+    uint16_t clip=director.state[id].clip;
+    return clip!=DIRECTOR_NONE && !strcmp(director_text(prog.clips[clip].name),name);
+}
+static bool verify_prop_hits(const char *stage){
+    director_start();
+    if(!strcmp(stage,"p3_l3-3")){
+        unsigned mine=director_find("::airlock2::d_mine05"),door=director_find("::airlock2::door1");
+        if(mine>=director.count || door>=director.count)return false;
+        director_pierce_prop(director.def[mine].prop,0,5);
+        return director.state[mine].dead && campaign_props[director.def[mine].prop].hidden && playing(door,"break");
+    }
+    if(!strcmp(stage,"p3_l5b-1")){
+        unsigned mine=director_find("::startroom::d_mine01"),guard=director_find("::startroom::e01");
+        if(mine>=director.count || guard>=director.count || director.state[guard].target==0)return false;
+        director_pierce_prop(director.def[mine].prop,0,5);
+        return director.state[mine].dead && director.state[guard].target==0;
+    }
+    if(!strcmp(stage,"p3_l2b-3")){
+        unsigned a=director_find("::startroom::d_mine10"),b=director_find("::startroom::d_mine11");
+        if(a>=director.count || b>=director.count)return false;
+        director_pierce_prop(director.def[a].prop,0,5);
+        return campaign_props[director.def[a].prop].hidden && campaign_props[director.def[b].prop].hidden;
+    }
+    unsigned art=director_find("::workroom::painting_parent07::painting_rotate_parent::painting");
+    if(art>=director.count)return false;
+    director_pierce_prop(director.def[art].prop,0,5);
+    if(director.state[art].dead || !playing(art,"swing"))return false;
+    director_pierce_prop(director.def[art].prop,0,10);
+    return director.state[art].dead && playing(art,"swing_drop");
+}
+
 int main(int argc,char **argv){
     bool alternate=argc==3 && !strcmp(argv[2],"--npc");
     if((argc!=2 && !alternate) || !director_open(argv[1],NULL,stderr) || !campaign_bounds_open(argv[1]))return 1;
@@ -155,9 +198,14 @@ int main(int argc,char **argv){
     if(!verify_particle_bindings())return 7;
     if(!verify_window_activation(argv[1]))return 8;
     if(!verify_bridge_water_triggers(argv[1]))return 9;
-    // The scene probe intentionally runs a complete authored camera event.
+    bool hit_test=!strcmp(argv[1],"p3_l3-3") || !strcmp(argv[1],"p3_l5b-1") ||
+                  !strcmp(argv[1],"p3_l2b-3") || !strcmp(argv[1],"part0_level1");
+    if(hit_test && !verify_prop_hits(argv[1])){
+        fprintf(stderr,"Broken bullet or destruction event in %s\n",argv[1]);return 10;
+    }
+    // The scene probes intentionally dispatch authored events.
     // Reset the director before the independent event-table traversal.
-    if(!strcmp(argv[1],"p1_l3b-4") || !strcmp(argv[1],"p2_l2a-3")){
+    if(hit_test || !strcmp(argv[1],"p1_l3b-4") || !strcmp(argv[1],"p2_l2a-3")){
         director_close();if(!director_open(argv[1],NULL,stderr))return 1;
     }
     EntityState *initial=malloc(director.count*sizeof *initial);
@@ -193,6 +241,23 @@ int main(int argc,char **argv){
                 float rate=pose_bank_rate(clip);
                 actor->pose_seconds=fmaxf(0,(e.condition-.25f)/rate);
                 pose_tick(id,.5f/rate);
+            }else if(e.type==EV_SWITCH){
+                // Select the authored source state, then run the real opcode
+                // when one exists. A direct event call alone masks lost switches.
+                director.state[id].state=e.condition==DIRECTOR_NONE?e.key:e.condition;
+                const Message *request=NULL;
+                for(unsigned n=0;n<prog.h.messages;n++){
+                    const Message *m=prog.messages+n;
+                    if(m->target==d->name && m->count && m->args[0]==e.key &&
+                       !strcmp(director_text(m->op),"fsm_switch")){request=m;break;}
+                }
+                visited[e.first]=0;
+                if(request)execute(request,id);
+                else director_event(id,EV_SWITCH,director_text(e.key));
+                if(!visited[e.first]){
+                    fprintf(stderr,"Missing state action in %s %s -> %s\n",argv[1],director_text(d->name),director_text(e.key));
+                    return 10;
+                }
             }else{
                 if(e.condition!=DIRECTOR_NONE)director.state[id].state=e.condition;
                 director_event(id,e.type,director_text(e.key));

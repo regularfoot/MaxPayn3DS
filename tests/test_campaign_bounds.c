@@ -64,6 +64,31 @@ static void test_campaign_sensors(void){
     puts("Campaign contact footprints verified across all three parts.");
 }
 
+static void test_tripwires(void){
+    // Inside the broad-phase box but clear of the actual beam, then on it.
+    // The first point was a lethal false contact leaving the lab lift.
+    const struct {const char *stage;unsigned prop;Point clear,hit;} cases[]={
+        {"p3_l3-3",77,{-9.69f,-2.5f,7.47f},{-7.17f,-2.5f,7.47f}},
+        {"p3_l3-3",79,{-9.1f,-2.5f,4.2f},{-5.84f,-2.5f,4.2f}},
+        {"p3_l3-3",116,{-6.f,-2.5f,-.8f},{-9.9f,-2.5f,-.8f}},
+        {"p3_l3-3",24,{-1.f,.0f,-1.f},{1.17f,.0f,-2.59f}},
+        {"p3_l5b-2",44,{-2.f,-6.5f,-.9f},{1.76f,-6.5f,-1.54f}},
+        {"p3_l5b-3",14,{12.74f,-6.5f,-.55f},{12.74f,-6.5f,-1.26f}},
+        // Slanted upwards in the vertical plane. The low end hits a
+        // standing actor, but he can walk under the high end.
+        {"p3_l3-3",67,{6.f,-2.5f,-1.97f},{0,-2.5f,-1.97f}}
+    };
+    for(unsigned i=0;i<sizeof cases/sizeof cases[0];i++){
+        unsigned prop=cases[i].prop;
+        assert(campaign_bounds_open(cases[i].stage));
+        campaign_props[prop]=(CampaignProp){.solid=true};
+        assert(!campaign_bounds_capsule(prop,cases[i].clear,1.65f,.22f));
+        assert(campaign_bounds_capsule(prop,cases[i].hit,1.65f,.22f));
+        assert(!campaign_bounds_capsule(prop,cases[i].clear,.95f,.22f));
+        campaign_bounds_close();
+    }
+}
+
 int main(int argc,char **argv){
     test_footprints();
     Bounds sensor={.room=4,.prop=51,.lo={-4.625f,1.5f,-4.375f},.hi={-1.875f,1.5f,1.375f}};
@@ -95,6 +120,6 @@ int main(int argc,char **argv){
     campaign_props[7].matrix[10]+=2;campaign_ride(contact,&feet);
     assert(feet.x==4 && feet.y==3 && feet.z==10);
     puts("Standing and crouched landing contacts reach thin floor sensors.");
-    if(argc==2){directory=argv[1];test_campaign_sensors();}
+    if(argc==2){directory=argv[1];test_campaign_sensors();test_tripwires();}
     return 0;
 }

@@ -82,8 +82,20 @@ static int loadable_bank(unsigned slot,SaveHeader *h) {
     }
     return -1;
 }
+// The intro reader finishes before the menu opens. During play the save
+// worker owns writes and is drained before returning to either menu.
+static SaveHeader menu_headers[SAVE_BONUS+1];
 bool save_loadable_info(unsigned slot,SaveHeader *h){
-    return loadable_bank(slot,h)>=0;
+    if(slot>SAVE_BONUS)return false;
+    bool ok=loadable_bank(slot,h)>=0;
+    menu_headers[slot]=ok?*h:(SaveHeader){0};
+    return ok;
+}
+bool save_menu_info(unsigned slot,SaveHeader *h){
+    if(slot>SAVE_BONUS)return false;
+    if(!menu_headers[slot].bytes)return save_loadable_info(slot,h);
+    *h=menu_headers[slot];
+    return true;
 }
 bool save_loadable(unsigned slot){
     SaveHeader h;
@@ -171,6 +183,7 @@ bool save_write(unsigned slot,const char *stage,const char *room,uint32_t sig,co
         // Keep the fallback when the newest bank already has a damaged payload.
         if(!intact){bank=(unsigned)current;path(name,slot,bank);}
     }
+    menu_headers[slot]=(SaveHeader){0};
     FILE *f=fopen(name,"wb");if(!f) return false;
     bool ok=fwrite(&h,sizeof h,1,f)==1 && fwrite(data,1,size,f)==size && fflush(f)==0;
     if(ok && fsync(fileno(f))!=0)ok=false;
@@ -181,7 +194,10 @@ bool save_write(unsigned slot,const char *stage,const char *room,uint32_t sig,co
     bool intact=false;
     if(ok)ok=inspect(name,&written) && !memcmp(&written,&h,sizeof h) &&
              check_payload(name,&written,&intact) && intact;
-    if(ok)remember_point(slot,bank,h.generation);
+    if(ok){
+        remember_point(slot,bank,h.generation);
+        menu_headers[slot]=written;
+    }
     // A flush/close failure can leave a complete-looking file. Do not let
     // that rejected generation shadow the untouched good bank on restart.
     else remove(name);

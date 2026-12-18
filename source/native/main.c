@@ -1,6 +1,7 @@
 #include "language.h"
 #include "version.h"
 #include "campaign_file.h"
+#include "save.h"
 #include "render.h"
 #include "phone.h"
 #include "touch.h"
@@ -253,7 +254,7 @@ static bool play_level(RoomId first,UiChoice *next) {
         float manual_yaw=touch_look_angle(turn,gesture.dx,dt,ui_settings.stick_horizontal,ui_settings.touch_horizontal,false);
         float manual_pitch=touch_look_angle(pitch,gesture.dy,dt,ui_settings.stick_vertical,ui_settings.touch_vertical,true);
         p.yaw+=(manual_yaw+motion.yaw)/zoom;
-        p.pitch=fminf(1.25f,fmaxf(-1.25f,p.pitch+(manual_pitch+motion.pitch)*(ui_settings.inverted?-1.f:1.f)/zoom));
+        p.pitch=scene_aim_pitch(p.pitch+(manual_pitch+motion.pitch)*(ui_settings.inverted?-1.f:1.f)/zoom);
         bool crouch_tap=gesture.pressed==TOUCH_CROUCH;
         bool jump_tap=gesture.pressed==TOUCH_JUMP;
         if(crouch_tap || jump_tap)touch.origin=TOUCH_NONE;
@@ -482,6 +483,12 @@ static bool play_level(RoomId first,UiChoice *next) {
     return ok;
 }
 
+static void preload_slots(void *unused){
+    (void)unused;
+    SaveHeader header;
+    for(unsigned i=2;i<=SAVE_BONUS;i++)save_menu_info(i,&header);
+}
+
 int main(void) {
     u64 begin=svcGetSystemTick();
     // Reserve the larger top buffers before any UI/GPU output is queued.
@@ -499,7 +506,12 @@ int main(void) {
     bool ready=mounted && ui_init((u16*)gfxGetFramebuffer(GFX_BOTTOM,GFX_LEFT,NULL,NULL),enhanced);
     // The retail introduction (including the developer/publisher logos) belongs
     // to application startup, before the menu, rather than each new campaign.
-    if(ready) {movie_play("intro.mpv");ready=ui_title();}
+    if(ready) {
+        Thread reader=threadCreate(preload_slots,NULL,16*1024,0x32,-2,false);
+        movie_play("intro.mpv");
+        ready=ui_title();
+        if(reader){threadJoin(reader,UINT64_MAX);threadFree(reader);}
+    }
     if (ready) {
         memory_report("MENU",begin);
         if (journal) fprintf(journal,"PROFILE %s\n",enhanced?"New 3DS":"Old 3DS");

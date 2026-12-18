@@ -61,6 +61,7 @@ FILE *campaign_file(const char *name){char path[512];snprintf(path,sizeof path,"
 typedef struct {unsigned id;char action[32];} Step;
 static PlatformContact *support;
 void room_move(Player *p,float dx,float dz){p->position.x+=dx;p->position.z+=dz;}
+bool scene_trace(Point p,Point dir,float length,Hit *hit){(void)p;(void)dir;(void)length;(void)hit;return false;}
 bool scene_move_npc_direct(Player *p,float dx,float dz){room_move(p,dx,dz);return hypotf(dx,dz)>.001f;}
 bool scene_move_npc_step(Player *p,float x,float z,float height){(void)p;(void)x;(void)z;(void)height;return false;}
 static void advance(unsigned ticks){
@@ -246,7 +247,8 @@ static bool test_startroom_ambush(void){
  unsigned second=director_find("::startroom::j1_dummy2::junkie");
  unsigned trigger=director_find("::startroom::j1_dummy::alert_trigger_j5");
  if(first>=director.count || second>=director.count || trigger>=director.count)return false;
- director_activate_character(first);director_activate_character(second);
+ // A denied wakeup must not consume this NPC's simulation step.
+ if(director_activate_character(first) || director_activate_character(second))return false;
  if(director.state[first].activated || director.state[second].activated)return false;
  Point hit;director_pose(trigger,&hit,NULL,NULL);
  director_bullet(hit,hit,director.state[trigger].room,-1,10,0);

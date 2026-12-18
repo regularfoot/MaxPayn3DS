@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0 — 2026-12-18
+
+- On New 3DS, lift midtones in room lightmaps, strengthen distance haze inside the existing fog range, and direct contact shadows away from the main light. Gunshots briefly light nearby characters.
+- Distribute slow snowfall near the player within the original emitter bounds. Red flakes are already falling at different heights after loading a nightmare.
+- Check manual save slots during the intro and reuse verified labels when opening Load. Recheck quicksaves, autosaves and the selected slot on disk.
+- Choose texture detail automatically on Old and New 3DS. New 3DS uses vertical supersampling when the GPU has time for it and returns to native resolution for stereo. Remove the Graphics page from both menus. Existing settings and saves remain compatible.
+- Reduce work on moving geometry and enemy line of sight. Prepare nearby character models during loading and skip off-screen characters outside the visible doorway.
+- Fix the police escort and the scientist's route around low obstacles. Keep control with the opening sequence until the player reaches the starting position.
+- Fix doors that missed the player, breakable windows, the shipyard lock and the laboratory mine that opens the airlock. Follow the intended switch conditions when an impact destroys an object.
+- Fix footing at stair landings, rubble, plank seams, the lowered bridge and the crane railing. Prevent the player from entering solid posts at room boundaries.
+- Carry bodies, weapons, ammunition and casings on moving platforms. Release unsupported bodies and pickups in older saves. Keep pickups aligned with moving drawers.
+- Use the original casing velocities and bounce data. Let grenades fall away from characters after slow impacts. Check diagonal laser beams against their actual paths and allow aiming higher at the elevator explosives.
+
 ## 0.3.2 — 2026-12-14
 
 - Add **Performance**, **Quality** (default) and **Maximum** under **Options → Graphics** on New 3DS. Performance retains the previous graphics settings. Old 3DS keeps its existing rendering budget.

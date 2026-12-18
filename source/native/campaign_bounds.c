@@ -12,7 +12,7 @@ typedef struct {Point a,b,c;} Face;
 static Bounds *boxes;
 static Face *faces;
 static Bounds *by_prop[CAMPAIGN_PROPS];
-enum { UNCHECKED, BOX_ONLY, FOOTPRINT };
+enum { UNCHECKED, BOX_ONLY, FOOTPRINT, BEAM };
 static uint8_t contact_shape[CAMPAIGN_PROPS];
 static unsigned room_begin[129];
 
@@ -23,6 +23,51 @@ static bool same_xz(Point a,Point b){
     return fabsf(a.x-b.x)<.001f && fabsf(a.z-b.z)<.001f;
 }
 static Point corner(Face f,unsigned i){return i==0?f.a:i==1?f.b:f.c;}
+
+// A trip beam is a thin triangular prism. Its walkable faces describe both
+// ends, but usually just one side, so it doesn't have two matching caps.
+// Test the additional separating axis of its diagonal in the broad plane.
+static float projection(Point p,Point origin,Point n){
+    return (p.x-origin.x)*n.x+(p.y-origin.y)*n.y+(p.z-origin.z)*n.z;
+}
+static Point beam_normal(const Bounds *b){
+    Point p=faces[b->first].a;
+    float x=b->hi.x-b->lo.x,y=b->hi.y-b->lo.y,z=b->hi.z-b->lo.z;
+    if(p.x-b->lo.x>x*.5f)x=-x;
+    if(p.y-b->lo.y>y*.5f)y=-y;
+    if(p.z-b->lo.z>z*.5f)z=-z;
+    if(fabsf(y)<.03f && fabsf(x)>.1f && fabsf(z)>.1f)return (Point){-z,0,x};
+    if(fabsf(z)<.03f && fabsf(x)>.1f && fabsf(y)>.1f)return (Point){-y,x,0};
+    if(fabsf(x)<.03f && fabsf(y)>.1f && fabsf(z)>.1f)return (Point){0,-z,y};
+    return (Point){0};
+}
+static bool has_beam(const Bounds *b){
+    if(b->count<2 || b->count>6)return false;
+    Point n=beam_normal(b);
+    if(!n.x && !n.y && !n.z)return false;
+    Point start=faces[b->first].a;
+    Point end={b->lo.x+b->hi.x-start.x,b->lo.y+b->hi.y-start.y,b->lo.z+b->hi.z-start.z};
+    bool spans=false;
+    for(unsigned i=0;i<b->count;i++)for(unsigned j=0;j<3;j++){
+        Point p=corner(faces[b->first+i],j);
+        if(fabsf(p.x-start.x)<.03f && fabsf(p.y-start.y)<.03f && fabsf(p.z-start.z)<.03f)continue;
+        if(fabsf(p.x-end.x)>.03f || fabsf(p.y-end.y)>.03f || fabsf(p.z-end.z)>.03f)return false;
+        spans=true;
+    }
+    return spans;
+}
+static bool beam_contact(const Bounds *box,Point a,Point b,float radius){
+    Point n=beam_normal(box);
+    Point mid={(box->hi.x+box->lo.x)*.5f,(box->hi.y+box->lo.y)*.5f,(box->hi.z+box->lo.z)*.5f};
+    float width=0;
+    for(unsigned i=0;i<box->count;i++)for(unsigned j=0;j<3;j++){
+        float distance=fabsf(projection(corner(faces[box->first+i],j),mid,n));
+        if(distance>width)width=distance;
+    }
+    float reach=width+radius*sqrtf(n.x*n.x+n.y*n.y+n.z*n.z);
+    float low=projection(a,mid,n),high=projection(b,mid,n);
+    return (low<=reach || high<=reach) && (low>=-reach || high>=-reach);
+}
 
 // The bounds file only keeps walkable faces. For a prism, the two horizontal
 // caps describe its exact footprint. Internal diagonals can differ, but every
@@ -161,9 +206,12 @@ bool campaign_bounds_capsule(unsigned prop,Point feet,float height,float radius)
     }
     // Classify only touched sensors, once per level. A tilted or scaled object
     // no longer has a vertical capsule of the same radius in its local frame.
-    if(contact_shape[prop]==UNCHECKED)contact_shape[prop]=has_footprint(box)?FOOTPRINT:BOX_ONLY;
-    if(contact_shape[prop]==FOOTPRINT && (!campaign_props[prop].moved || upright_rigid(campaign_props[prop].matrix)))
+    if(contact_shape[prop]==UNCHECKED)
+        contact_shape[prop]=has_footprint(box)?FOOTPRINT:has_beam(box)?BEAM:BOX_ONLY;
+    if(contact_shape[prop]!=BOX_ONLY && (!campaign_props[prop].moved || upright_rigid(campaign_props[prop].matrix))){
+        if(contact_shape[prop]==BEAM)return beam_contact(box,a,b,contact);
         return footprint_contact(box,a,b,contact);
+    }
     return true;
 }
 PlatformContact campaign_platform_contact(int prop,Point feet) {
@@ -184,17 +232,20 @@ PlatformContact campaign_remote_floor(unsigned room,Point feet) {
     for(unsigned i=room_begin[room];i<room_begin[room+1];i++) {
         const Bounds *b=boxes+i;
         if(campaign_props[b->prop].hidden || !campaign_props[b->prop].solid || (campaign_props[b->prop].collision_mask && !(campaign_props[b->prop].collision_mask&SCENE_BODY)))continue;
-        PlatformContact c=campaign_platform_contact(b->prop,feet);
-        if(c.prop<0 || !contains(b,c.local,.15f))continue;
+        Point local;
+        if(!local_point(b->prop,feet,&local) || !contains(b,local,.15f))continue;
         for(unsigned j=b->first;j<b->first+b->count;j++) {
             const Face *f=faces+j;
             float x=f->b.x-f->a.x,z=f->b.z-f->a.z,xx=f->c.x-f->a.x,zz=f->c.z-f->a.z;
             float det=x*zz-z*xx;if(fabsf(det)<.000001f)continue;
-            float dx=c.local.x-f->a.x,dz=c.local.z-f->a.z;
+            float dx=local.x-f->a.x,dz=local.z-f->a.z;
             float u=(dx*zz-dz*xx)/det,v=(x*dz-z*dx)/det;
             if(u<-.001f || v<-.001f || u+v>1.001f)continue;
-            float delta=fabsf(f->a.y+u*(f->b.y-f->a.y)+v*(f->c.y-f->a.y)-c.local.y);
-            if(delta<best){contact=c;best=delta;}
+            float delta=fabsf(f->a.y+u*(f->b.y-f->a.y)+v*(f->c.y-f->a.y)-local.y);
+            if(delta<best){
+                contact=(PlatformContact){.prop=b->prop,.previous=feet,.local=local};
+                best=delta;
+            }
         }
     }
     return contact;

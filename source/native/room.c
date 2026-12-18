@@ -1,5 +1,7 @@
 #include "render.h"
 #include "world_depth.h"
+#include "lighting.h"
+#include "sampling.h"
 #include "async_log.h"
 #include "campaign_world.h"
 #include "campaign.h"
@@ -38,6 +40,7 @@ static Triangle *triangles,*variants;
 static unsigned active_count,shown;
 static C3D_RenderTarget *target,*right_target;
 static bool double_lines;
+static Sampling sampling;
 static unsigned transfer_flags(const C3D_RenderTarget *src,bool dim){
     return GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8)|
            GX_TRANSFER_OUT_FORMAT(dim?GX_TRANSFER_FMT_RGB565:GX_TRANSFER_FMT_RGB8)|
@@ -46,7 +49,7 @@ static unsigned transfer_flags(const C3D_RenderTarget *src,bool dim){
 static void select_samples(bool stereo){
     // Both eyes use 240 lines. Reuse the larger allocation when the slider
     // moves, changing pitch only after FrameBegin has drained the last frame.
-    unsigned width=double_lines && !stereo?480:240;
+    unsigned width=double_lines && sampling_double(&sampling,stereo,C3D_GetDrawingTime())?480:240;
     if(target->frameBuf.width==width)return;
     C3D_FrameBufAttrib(&target->frameBuf,width,400,false);
     target->transferFlags=transfer_flags(target,false);
@@ -59,7 +62,7 @@ static bool initialized, program_ready;
 static int projection_location;
 static C3D_Mtx projection,monoscopic_projection;
 static float near_clip,far_clip;
-static const float normal_fov=C3D_AngleFromDegrees(62);
+static const float normal_fov=CAMERA_NORMAL_FOV;
 static bool skyline;
 static C3D_AttrInfo world_attr,actor_attr,skin_attr,effect_attr;
 static C3D_BufInfo world_binding,clear_binding;
@@ -70,6 +73,7 @@ enum { SHADOW_ACTORS=7, SHADOW_VERTICES=72 };
 typedef struct {Point pos;float uv[2];uint8_t color[4];} ShadowVertex;
 static struct {
     C3D_Tex falloff;
+    Point incoming[SHADOW_ACTORS];
     C3D_BufInfo binding;
     ShadowVertex *vertices;
     unsigned first[SHADOW_ACTORS],count[SHADOW_ACTORS],used;
@@ -112,15 +116,20 @@ static void prepare_shadows(unsigned visible,const Camera *camera){
         if(!scene_floor_trace(above,.67f,&floor))continue;
         float lift=fmaxf(0,feet.y-floor.point.y);
         float radius=.43f+lift*.18f;
-        unsigned alpha=(unsigned)(88*distance_fade*fmaxf(0,1-lift/.55f));
+        unsigned alpha=(unsigned)(110*distance_fade*fmaxf(0,1-lift/.55f));
         if(alpha<5)continue;
         Point patch[SHADOW_VERTICES];
-        unsigned n=scene_floor_patch(&floor,radius,patch,SHADOW_VERTICES);
+        // Stretch the existing contact patch away from the key light.
+        // The clipped footprint still follows stairs and platform edges.
+        Point d=shadows.incoming[slot];
+        unsigned n=scene_floor_patch(&floor,radius*1.65f,patch,SHADOW_VERTICES);
         shadows.first[slot]=shadows.used;shadows.count[slot]=n;
         for(unsigned j=0;j<n;j++){
             Point p=patch[j];p.y+=.003f;
+            float x=(p.x-feet.x)/radius+.22f*d.x,z=(p.z-feet.z)/radius+.22f*d.z;
+            float along=.3f*(x*d.x+z*d.z);
             shadows.vertices[shadows.used++]=(ShadowVertex){p,
-                {.5f+(p.x-feet.x)/(2*radius),.5f+(p.z-feet.z)/(2*radius)},{0,0,0,alpha}};
+                {.5f+.5f*(x-along*d.x),.5f+.5f*(z-along*d.z)},{0,0,0,alpha}};
         }
     }
     if(shadows.used)GSPGPU_FlushDataCache(shadows.vertices,shadows.used*sizeof(ShadowVertex));
@@ -272,7 +281,6 @@ static bool renderer_open(RoomId first,const char *stage,Player *player,bool you
     near_clip=skyline?.32f:.08f;far_clip=skyline?2400.f:135.f;
     bool enhanced=false;
     APT_CheckNew3DS(&enhanced);old_model=!enhanced;
-    ui_apply_graphics();
     // Three portal rooms, sorted particles and two eyes can exceed the SDK's
     // small default command list (the Street van encounter hit that limit).
     initialized=C3D_Init(4*C3D_DEFAULT_CMDBUF_SIZE);
@@ -282,9 +290,10 @@ static bool renderer_open(RoomId first,const char *stage,Player *player,bool you
     if (stage) {
         if (!campaign_open(stage,!old_model) || !campaign_enter(campaign_start(player))) goto fail;
     } else if (!room_switch(first,false,false)) goto fail;
-    if(graphics_mode==GRAPHICS_MAXIMUM)
+    if(!old_model)
         target=C3D_RenderTargetCreate(480,400,GPU_RB_RGBA8,GPU_RB_DEPTH24_STENCIL8);
     double_lines=target!=NULL;
+    sampling=(Sampling){0};
     if(!target)target=C3D_RenderTargetCreate(240,400,GPU_RB_RGBA8,GPU_RB_DEPTH24_STENCIL8);
     if (!target) goto fail;
     C3D_RenderTargetSetOutput(target,GFX_TOP,GFX_LEFT,transfer_flags(target,false));
@@ -296,7 +305,7 @@ static bool renderer_open(RoomId first,const char *stage,Player *player,bool you
     C3D_BindProgram(&program);
     projection_location=shaderInstanceGetUniformLocation(program.vertexShader,"projection");
     if (!actor_load(young,!old_model) || !effects_open()) goto fail;
-    if(stage && graphics_mode!=GRAPHICS_PERFORMANCE)shadows_open();
+    if(stage && !old_model)shadows_open();
     AttrInfo_Init(&actor_attr);
     AttrInfo_AddLoader(&actor_attr,0,GPU_FLOAT,3);
     AttrInfo_AddLoader(&actor_attr,1,GPU_FLOAT,2);
@@ -430,6 +439,7 @@ static void fog_table(C3D_FogLut *lut,float n,float f,float start,float end,bool
     float curve[256],last=0;
     for(unsigned i=0;i<=128;i++){
         float clear=fog_clear(fog_distance(i/128.f,n,f,linear),start,end);
+        if(linear && !old_model && start>=0 && end>start)clear=air_transmission(clear);
         if(i<128)curve[i]=clear;
         if(i)curve[127+i]=clear-last;
         last=clear;
@@ -683,7 +693,15 @@ static void render_frame(const Player *p,const Animation *anim,const Camera *cam
         if(!i && cinematic){
             if(campaign_first_view(director.state[0].room)==255)continue;
         }else if((!i && scene_camera_hides_player(camera,p)) || depth< -2.5f)continue;
-        if(!old_model)actor_set_light(i,mission?room_model_light(mission->room,body,false,false):campaign_model_light(i));
+        if(!old_model){
+            ActorLight light=mission?room_model_light(mission->room,body,false,false):campaign_model_light(i);
+            actor_set_light(i,light);
+            if(!mission && shadows.vertices && i<SHADOW_ACTORS){
+                float c=cosf(body->yaw),s=sinf(body->yaw);
+                Point k=light.direction;
+                shadows.incoming[i]=(Point){k.x*c+k.z*s,0,k.z*c-k.x*s};
+            }
+        }
         actor_prepare(i?&cast[i-1].animation:anim,body->pitch,i,mission && (i?!cast[i-1].unarmed:!unarmed),now);
         visible|=1u<<i;
     }
@@ -699,7 +717,7 @@ static void render_frame(const Player *p,const Animation *anim,const Camera *cam
     Mtx_LookAt(&view,eye,aim,FVec3_New(camera->up.x,camera->up.y,camera->up.z),true);
     float scale=(mission || director.state[0].dead)?1:presentation_value(presentation.fov);
     float clip=mission?near_clip:cinematic_near_clip();
-    float fov=fminf(C3D_AngleFromDegrees(155),normal_fov*scale);
+    float fov=camera_fov(scale);
     if (zoom>1) fov=2*atanf(tanf(fov*.5f)/zoom);
     float lens_scale=!mission && !skyline && director.controls?camera_lens_scale(normal_fov,fov):1.f;
     clip*=lens_scale;

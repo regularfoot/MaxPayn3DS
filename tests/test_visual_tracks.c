@@ -1,6 +1,7 @@
 #include "../source/native/animation_timing.h"
 #include "../source/native/particle_track.h"
 #include "../source/native/particle_layer.h"
+#include "../source/native/lighting.h"
 #include "../source/native/weapon_timing.h"
 #include "../source/native/comic_panels.h"
 #include <assert.h>
@@ -15,6 +16,26 @@ static bool read_tracks(ParticleTracks *t,const unsigned char *data,size_t bytes
 }
 
 static void sprites(void){
+    assert(light_channel(0)==0 && light_channel(255)==255 && light_channel(128)==155);
+    for(unsigned i=1;i<=255;i++){
+        assert(light_channel(i)>=light_channel(i-1) && light_channel(i)<=255);
+        assert(air_transmission(i/255.f)>air_transmission((i-1)/255.f));
+    }
+    assert(air_transmission(0)==0 && air_transmission(1)==1);
+    float lo,hi,speed;
+    assert(snow_span(12.5f,-12.5f,9,&lo,&hi) && lo==1.5f && hi==12.5f);
+    assert(!snow_span(-12.5f,12.5f,21,&lo,&hi));
+    float fall=snow_fall(.2f,.8f,5,&speed);
+    assert(fall>6.9f && fall<7.1f && speed>1.55f && speed<1.57f);
+    for(unsigned hz=20;hz<=60;hz+=10){
+        ParticleDrag law={2,1,1,0};
+        float dt=1.f/hz,v=0,y=0;
+        for(unsigned i=0;i<5*hz;i++){
+            v=particle_drag_speed(-particle_vertical_step(-v,.2f,dt),.4f,&law,dt);
+            y+=v*dt;
+        }
+        assert(fabsf(fall-y)<.25f && fabsf(speed-v)<.06f);
+    }
     assert(particle_first_step(.056f,1.f/30,true)==.028f);
     assert(particle_first_step(.056f,1.f/60,true)==0);
     for(unsigned immediate=0;immediate<2;immediate++){

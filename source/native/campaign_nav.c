@@ -112,6 +112,29 @@ bool campaign_nav_short_leg(Point from,Point target,bool crouched){
     Player probe={.position=from,.crouched=crouched};
     return clear_leg(&probe,target);
 }
+bool campaign_nav_direct(NavAgent *agent,Player *body,Point target,float distance,float step,
+                         float eye_height,bool ordered){
+    // Keep an authored detour once the capsule has hit an obstacle. A clear
+    // eye ray on the next step can send an escort straight back into it.
+    // Fresh movement orders reset the route in campaign_nav_event.
+    if(ordered && agent->following)return false;
+    Point eye=body->position;
+    float dx=target.x-eye.x,dy=target.y-eye.y,dz=target.z-eye.z;
+    if(fabsf(dy)>=.7f || step<=0)return false;
+    eye.y+=eye_height;
+    Hit wall;float length=fmaxf(.001f,hypotf(distance,dy));
+    if(scene_trace(eye,(Point){dx/length,dy/length,dz/length},length,&wall))return false;
+    // Long camera routes thread actors past triggers for other cast members.
+    // Only skip the graph when the whole short floor leg is clear.
+    if(ordered && !director.controls && distance>2.f && !agent->direct_leg){
+        agent->direct_leg=campaign_nav_short_leg(body->position,target,body->crouched);
+        if(!agent->direct_leg)return false;
+    }
+    float scale=step/fmaxf(.001f,distance);
+    if(!scene_move_npc_direct(body,dx*scale,dz*scale))return false;
+    body->yaw=atan2f(dx,dz);agent->following=false;
+    return true;
+}
 static bool corner_clearance(NavAgent *agent,Point from,Point target,bool crouched){
     float dx=target.x-from.x,dz=target.z-from.z,length=hypotf(dx,dz);
     if(length<.12f || length>2.5f || fabsf(from.y-target.y)>.05f)return false;

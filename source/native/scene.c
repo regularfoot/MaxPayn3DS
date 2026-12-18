@@ -9,6 +9,8 @@ typedef SceneBounds Bounds;
 static Bounds *blocks,*owned_blocks;
 static const Triangle *triangles;
 static const uint8_t *masks;
+static LandingWallTest landing_wall;
+void scene_landing_walls(LandingWallTest test){landing_wall=test;}
 static unsigned triangle_count,block_count,block_capacity;
 // The five near-plane rays, movement and ground probes often cover the same
 // few metres. Keep conservative lists of intersecting blocks in face order.
@@ -75,15 +77,18 @@ static Point add(Point a, Point b,float scale) { return (Point){a.x+b.x*scale,a.
 static Point cross(Point a,Point b) { return (Point){a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x}; }
 static float dot(Point a,Point b) { return a.x*b.x+a.y*b.y+a.z*b.z; }
 static Point unit(Point v) { float d=sqrtf(dot(v,v)); return d>1e-6f?(Point){v.x/d,v.y/d,v.z/d}:(Point){0}; }
-static Point low(Point a,Point b) { return (Point){fminf(a.x,b.x),fminf(a.y,b.y),fminf(a.z,b.z)}; }
-static Point high(Point a,Point b) { return (Point){fmaxf(a.x,b.x),fmaxf(a.y,b.y),fmaxf(a.z,b.z)}; }
+// Collision vertices are finite. On ARM11 fminf/fmaxf are out-of-line
+// library calls, previously 18 calls per triangle on moving platforms.
+static Point low(Point a,Point b) { return (Point){a.x<b.x?a.x:b.x,a.y<b.y?a.y:b.y,a.z<b.z?a.z:b.z}; }
+static Point high(Point a,Point b) { return (Point){a.x>b.x?a.x:b.x,a.y>b.y?a.y:b.y,a.z>b.z?a.z:b.z}; }
 
 void scene_face_bounds(const Triangle *faces,unsigned count,Point *lo,Point *hi) {
-    *lo=*hi=faces[0].a;
+    Point lower=faces[0].a,upper=lower;
     for(unsigned i=0;i<count;i++){
-        *lo=low(*lo,low(faces[i].a,low(faces[i].b,faces[i].c)));
-        *hi=high(*hi,high(faces[i].a,high(faces[i].b,faces[i].c)));
+        lower=low(lower,low(faces[i].a,low(faces[i].b,faces[i].c)));
+        upper=high(upper,high(faces[i].a,high(faces[i].b,faces[i].c)));
     }
+    *lo=lower;*hi=upper;
 }
 
 bool scene_open(const Triangle *faces,unsigned count) {
@@ -106,6 +111,7 @@ void scene_bind(const Triangle *faces,unsigned count,const uint8_t *mask,SceneBo
 }
 bool scene_open_bounds(const Triangle *faces,unsigned count,const uint8_t *mask,const SceneBounds *baked) {
     if(!scene_reserve(count))return false;
+    landing_wall=NULL;
     scene_bind(faces,count,mask,owned_blocks);
     if(!block_count)return true;
     if(baked)memcpy(blocks,baked,block_count*sizeof(*blocks));
@@ -123,7 +129,7 @@ void scene_refit(unsigned first_face,unsigned count) {
         scene_face_bounds(triangles+first,n,&blocks[i].low,&blocks[i].high);
     }
 }
-void scene_close(void) { free(owned_blocks);owned_blocks=NULL;blocks=NULL;triangles=NULL;masks=NULL;triangle_count=block_count=block_capacity=local_used=local_next=0; }
+void scene_close(void) { free(owned_blocks);owned_blocks=NULL;blocks=NULL;triangles=NULL;masks=NULL;landing_wall=NULL;triangle_count=block_count=block_capacity=local_used=local_next=0; }
 
 static bool ray_triangle_edge(const Triangle *triangle,Point start,Point dir,float *distance){
     const float origin[]={start.x,start.y,start.z},ray[]={dir.x,dir.y,dir.z};
@@ -165,13 +171,26 @@ bool scene_triangle(const Triangle *t,Point start,Point dir,float *nearest,Point
     *nearest=distance;*normal=cross(ab,ac);return true;
 }
 static bool walkable_face(unsigned face,void *context);
+static bool solid_floor(unsigned face,void *context);
 bool scene_trace_filtered(Point start,Point dir,float length,unsigned mask,Hit *hit,
                           bool (*accept)(unsigned face,void *context),void *context) {
     Point end=add(start,dir,length),lo=low(start,end),hi=high(start,end),normal={0};
     float nearest=length;
     bool found=false;unsigned face=0;
+    // Sight checks need any obstruction, never a particular impact point.
+    // Nearby actors often face the same wall. Re-test those faces against
+    // the current ray, masks and vertices so opening doors take effect immediately.
+    enum { RECENT=8 };
+    static unsigned blockers[RECENT],cursor;
+    if(!hit && !accept){
+        for(unsigned k=0;k<RECENT;k++){
+            unsigned j=blockers[(cursor-1-k)%RECENT]-1;
+            if(j>=triangle_count || (masks && !(masks[j]&mask)))continue;
+            if(intersects(lo,hi,blocks+j/BLOCK_SIZE) && scene_triangle(triangles+j,start,dir,&nearest,&normal))return true;
+        }
+    }
     // A user filter can issue another trace while this one is in progress.
-    LocalSet *near=!accept || accept==walkable_face?local_blocks(lo,hi):NULL;
+    LocalSet *near=!accept || accept==walkable_face || accept==solid_floor?local_blocks(lo,hi):NULL;
     for (unsigned k=0,end=near?near->count:block_count;k<end;k++) {
         unsigned i=near?near->ids[k]:k;
         const Bounds b=blocks[i];
@@ -185,6 +204,10 @@ bool scene_trace_filtered(Point start,Point dir,float length,unsigned mask,Hit *
             const Triangle *t=triangles+j;
             float distance=nearest;Point candidate;
             if(scene_triangle(t,start,dir,&distance,&candidate) && (!accept || accept(j,context))){
+                if(!hit){
+                    if(!accept)blockers[cursor++%RECENT]=j+1;
+                    return true;
+                }
                 nearest=distance;normal=candidate;found=true;face=j;
             }
         }
@@ -224,6 +247,12 @@ bool scene_toggle_crouch(Player *p){
 }
 bool scene_floor_trace(Point from,float length,Hit *hit){
     return scene_trace_filtered(from,(Point){0,-1,0},length,SCENE_BODY,hit,walkable_face,NULL);
+}
+static bool solid_floor(unsigned face,void *context){
+    return (!masks || !(masks[face]&SCENE_DEATH_VOLUME)) && walkable_face(face,context);
+}
+bool scene_support_trace(Point from,float length,Hit *hit){
+    return scene_trace_filtered(from,(Point){0,-1,0},length,SCENE_BODY,hit,solid_floor,NULL);
 }
 bool scene_ground(Point feet,Hit *hit) {
     feet.y+=.12f;return scene_floor_trace(feet,.24f,hit);
@@ -424,6 +453,11 @@ void scene_pause_step(PauseCamera *o,float dt,CameraTrace trace){
 void scene_camera(Camera *c,const Player *p,float dt){
     scene_camera_sweep(c,p,dt,scene_trace);
 }
+float scene_aim_pitch(float pitch){
+    // The lift passes mines about a metre to the side. Let the reticle
+    // reach them beyond their blast radius, with headroom before vertical.
+    return fminf(1.43f,fmaxf(-1.25f,pitch));
+}
 bool scene_camera_hides_player(const Camera *camera,const Player *player){
     if(camera->distance<=.40f)return true;
     // Looking up against a wall can put the eye inside the coat even when
@@ -518,17 +552,26 @@ void scene_script_camera(Camera *camera,Point eye,Point forward,Point up) {
     *camera=(Camera){.eye=eye,.forward=forward,.right=right,.up=cross(forward,right)};
 }
 
+static inline float shot_capsule(const ShotTarget *t,float *lo,float *hi){
+    float r=t->radius>0?t->radius:.30f;
+    float low=t->radius>0?t->bottom+r:.28f;
+    float high=t->radius>0?t->top-r:1.51f;
+    if(t->crouched && high>1)high=fminf(high,1.08f-r);
+    *lo=t->feet.y+low;*hi=t->feet.y+fmaxf(low,high);
+    return r;
+}
+bool scene_body_overlaps(const ShotTarget *target,Point point,float margin){
+    float lo,hi,r=shot_capsule(target,&lo,&hi)+margin;
+    float x=point.x-target->feet.x,z=point.z-target->feet.z;
+    float y=point.y-fmaxf(lo,fminf(hi,point.y));
+    return x*x+y*y+z*z<=r*r;
+}
 bool scene_bodies(Point from,Point dir,float limit,const ShotTarget *targets,unsigned count,Hit *hit,int *actor) {
     bool found=false;
     *actor=-1;
     for (unsigned i=0;i<count;i++) {
         if (!targets[i].active) continue;
-        float r=targets[i].radius>0?targets[i].radius:.30f;
-        float base=targets[i].feet.y;
-        float lo=targets[i].radius>0?targets[i].bottom+r:.28f;
-        float hi=targets[i].radius>0?targets[i].top-r:1.51f;
-        if(targets[i].crouched && hi>1)hi=fminf(hi,1.08f-r);
-        hi=base+fmaxf(lo,hi);lo+=base;
+        float lo,hi,r=shot_capsule(&targets[i],&lo,&hi);
         // Intersect the cylinder and rounded ends. A muzzle inside another
         // actor touches it immediately, including when pointed out of the body.
         float x=from.x-targets[i].feet.x,z=from.z-targets[i].feet.z;
@@ -707,8 +750,25 @@ static bool support_point(const Triangle *t,float x,float z,bool footprint,Point
     return found;
 }
 
+// Keep the full character clearance at a moving railing when walking
+// off a lip. On the dock the two floors are 0.5625 m apart. Testing just
+// the slim wall capsule lets a foot slip between them before hitting the
+// guardrail. Reject that step, without adding any support in the gap.
+static bool railing_at_drop(Point feet,float x,float z){
+    if(!masks || (x==feet.x && z==feet.z))return false;
+    // Ground steps are resolved one horizontal axis at a time.
+    Point dir={x>feet.x?1:x<feet.x?-1:0,0,z>feet.z?1:z<feet.z?-1:0};
+    Hit rail,floor;
+    if(!scene_trace((Point){x,feet.y+.68f,z},dir,.48f,&rail) ||
+       !(masks[rail.face]&SCENE_MOVED) || fabsf(rail.normal.y)>.62f)return false;
+    Point other={rail.point.x+dir.x*foot_radius,feet.y+.16f,rail.point.z+dir.z*foot_radius};
+    return scene_floor_trace(other,.32f,&floor) && floor.normal.y>.99f &&
+           (masks[floor.face]&SCENE_MOVED);
+}
+
 static bool try_step_lift(Player *body,float x,float z,bool airborne,bool *player_airborne,bool edge_step) {
     Point *p=&body->position;
+    unsigned previous_contacts=body_contact_count;
     float floor_y=-INFINITY,edge_floor=-INFINITY;bool blocked=false,floor_flat=false;
     float lo_x=fminf(x,p->x)-.22f,hi_x=fmaxf(x,p->x)+.22f;
     float lo_z=fminf(z,p->z)-.22f,hi_z=fmaxf(z,p->z)+.22f;
@@ -736,7 +796,7 @@ static bool try_step_lift(Player *body,float x,float z,bool airborne,bool *playe
             }
             Point contact;bool edge;
             if(support_point(t,toe_x,toe_z,!airborne,&contact,&edge) && contact.y<=p->y+(airborne?.20f:.32f)){
-                if(edge)edge_floor=fmaxf(edge_floor,contact.y);
+                if(edge){if(contact.y>edge_floor)edge_floor=contact.y;}
                 else if(contact.y>floor_y){floor_y=contact.y;floor_flat=t->normal_y>.99f;}
             }
         } else if (fabsf(t->normal_y)<.62f) {
@@ -747,29 +807,41 @@ static bool try_step_lift(Player *body,float x,float z,bool airborne,bool *playe
         }
     }
     }
-    // On a continuous incline the centre gives the tread height. A neighbouring
-    // triangle's higher corner should only support the foot over a gap.
-    // A lower floor or kill detector must not steal support while a foot
-    // still overlaps the current flat ledge. Keep the centre on slopes.
-    bool ledge=floor_flat && p->y-floor_y>.08f && fabsf(edge_floor-p->y)<.02f;
-    if(floor_y<p->y-SCENE_STEP_DOWN || ledge)floor_y=fmaxf(floor_y,edge_floor);
+    // Follow the centre on stairs. Across a seam, however, the centre can
+    // see a brace under the boards or the floor BETWEEN pieces of rubble.
+    // Dropping below step height there traps the capsule inside the sides.
+    float drop=p->y-floor_y;
+    if(drop>SCENE_STEP_DOWN || (floor_flat && drop>.08f && fabsf(edge_floor-p->y)<.02f))
+        floor_y=fmaxf(floor_y,edge_floor);
+    else if(drop>.32f && fabsf(edge_floor-p->y)<foot_radius)floor_y=fminf(edge_floor,p->y);
+    if(!blocked && landing_wall && (x!=p->x || z!=p->z))
+        blocked=landing_wall(body,(Point){x,p->y,z},airborne);
     if(blocked){
         // Resolve the rounded capsule's lower edge onto a nearby ledge. Treating
         // the airborne body as a flat cylinder blocks the 1.5 m training wall
         // although the authored jump comes within one capsule radius of its top.
         float rise=floor_y-p->y;
-        if(airborne && edge_step && rise>0 && rise<=.20f){
+        // On steep stairs a long frame can bring the capsule up to the
+        // NEXT riser before the centre has advanced up the current slope.
+        // Check the same step again at its actual height, without stacking
+        // another step or extending the normal climb limit.
+        if(edge_step && rise>0 && (airborne?rise<=.20f:!floor_flat && rise<=.32f)){
             Point head=*p;head.y+=body->crouched?1.06f:1.68f;Hit ceiling;
             if(!scene_trace(head,(Point){0,1,0},rise+.022f,&ceiling)){
                 Player lifted=*body;lifted.position.y=floor_y+.002f;
-                try_step_lift(&lifted,x,z,true,player_airborne,false);
-                if(fabsf(lifted.position.x-x)<.00001f && fabsf(lifted.position.z-z)<.00001f)*body=lifted;
+                bool grounded=try_step_lift(&lifted,x,z,airborne,NULL,false);
+                if(!airborne && grounded && fabsf(lifted.position.y-floor_y)<.001f){
+                    *body=lifted;body_contact_count=previous_contacts;
+                    return true;
+                }
+                if(airborne && fabsf(lifted.position.x-x)<.00001f && fabsf(lifted.position.z-z)<.00001f)*body=lifted;
             }
         }
         return false;
     }
     if (airborne) *p=(Point){x,p->y,z};
     else if (floor_y>=p->y-SCENE_STEP_DOWN) {*p=(Point){x,floor_y,z};return true;}
+    else if(railing_at_drop(*p,x,z))return false;
     else if (player_airborne) { *player_airborne=true;*p=(Point){x,p->y,z}; }
     return false;
 }
@@ -826,7 +898,7 @@ void scene_move_player(Player *p,Jump *j,float dx,float dz,float dt,bool takeoff
 }
 // Search only the swept vertical interval. A lower floor under the centre
 // cannot swallow a higher flat ledge that the capsule reaches first.
-static bool landing_support(Point start,float length,Hit *hit){
+static bool landing_support(Point start,float length,Hit *hit,bool corpse){
     Point lo={start.x-foot_radius,start.y-length,start.z-foot_radius};
     Point hi={start.x+foot_radius,start.y,start.z+foot_radius};
     LocalSet *near=local_blocks(lo,hi);
@@ -839,6 +911,7 @@ static bool landing_support(Point start,float length,Hit *hit){
         unsigned bits=local_face_mask(near,k,group);
         for(unsigned i=group*BLOCK_SIZE;bits && i<limit;i++,bits>>=1){
             if(!(bits&1) || (masks && !(masks[i]&SCENE_BODY)))continue;
+            if(corpse && masks && (masks[i]&SCENE_DEATH_VOLUME))continue;
             const Triangle *t=triangles+i;
             if(t->normal_y<=.62f)continue;
             Point contact;bool edge;
@@ -858,12 +931,15 @@ static bool landing_support(Point start,float length,Hit *hit){
 }
 static bool local_body_trace(unsigned room,Point start,Point direction,float length,Hit *hit){
     (void)room;
-    if(direction.y<0)return landing_support(start,length,hit);
+    if(direction.y<0)return landing_support(start,length,hit,false);
     return scene_trace(start,direction,length,hit);
 }
+static bool local_corpse_trace(unsigned room,Point start,Point direction,float length,Hit *hit){
+    if(direction.y<0)return landing_support(start,length,hit,true);
+    return local_body_trace(room,start,direction,length,hit);
+}
 static void airborne_step(Player *p,Jump *j,float dx,float dz,float dt,float gravity,
-                          unsigned room,RoomBodyTrace remote_trace){
-    RoomBodyTrace trace=remote_trace?remote_trace:local_body_trace;
+                          unsigned room,RoomBodyTrace trace,bool remote){
     float dy=(j->velocity-.5f*gravity*dt)*dt;
     j->velocity-=gravity*dt;
     Hit hit;
@@ -875,7 +951,7 @@ static void airborne_step(Player *p,Jump *j,float dx,float dz,float dt,float gra
         }
         p->position.y+=dy;
     }
-    if(remote_trace){p->position.x+=dx;p->position.z+=dz;}
+    if(remote){p->position.x+=dx;p->position.z+=dz;}
     else{
         if(dx)try_step(p,p->position.x+dx,p->position.z,true,&j->airborne);
         if(dz)try_step(p,p->position.x,p->position.z+dz,true,&j->airborne);
@@ -897,15 +973,15 @@ void scene_move_npc_grounded(Player *p,Jump *jump,float dx,float dz){
 void scene_move_npc_airborne(Player *p,Jump *j,float dx,float dz,float dt,float gravity,
                              unsigned room,RoomBodyTrace remote_trace){
     body_contact_count=0;
-    airborne_step(p,j,dx,dz,dt,gravity,room,remote_trace);
+    airborne_step(p,j,dx,dz,dt,gravity,room,remote_trace?remote_trace:local_body_trace,remote_trace!=NULL);
     body_contact_count=0;
 }
 void scene_move_corpse(Player *p,Jump *j,HorizontalVelocity *air,Point inherited,float dt,float gravity,
                        unsigned room,RoomBodyTrace remote_trace){
+    RoomBodyTrace trace=remote_trace?remote_trace:local_corpse_trace;
     if(!j->airborne){
         // No walking step-down or takeoff impulse. A deck can disappear just
         // above another floor, and a corpse must settle on that floor.
-        RoomBodyTrace trace=remote_trace?remote_trace:local_body_trace;
         Point from=p->position;from.y+=.12f;Hit hit;
         if(trace(room,from,(Point){0,-1,0},.14f,&hit) && hit.normal.y>.62f){
             p->position.y=hit.point.y;
@@ -914,7 +990,9 @@ void scene_move_corpse(Player *p,Jump *j,HorizontalVelocity *air,Point inherited
         *j=(Jump){.velocity=inherited.y,.airborne=true};
         *air=(HorizontalVelocity){inherited.x,inherited.z};
     }
-    scene_move_npc_airborne(p,j,air->x*dt,air->z*dt,dt,gravity,room,remote_trace);
+    body_contact_count=0;
+    airborne_step(p,j,air->x*dt,air->z*dt,dt,gravity,room,trace,remote_trace!=NULL);
+    body_contact_count=0;
 }
 void scene_move_gravity(Player *p,Jump *j,float dx,float dz,float dt,bool takeoff,float gravity,float launch){
     body_contact_count=0;
@@ -926,5 +1004,5 @@ void scene_move_gravity(Player *p,Jump *j,float dx,float dz,float dt,bool takeof
         return;
     }
     if (!j->airborne) { j->airborne=true;j->velocity=launch; }
-    airborne_step(p,j,dx,dz,dt,gravity,0,NULL);
+    airborne_step(p,j,dx,dz,dt,gravity,0,local_body_trace,false);
 }

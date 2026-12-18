@@ -7,6 +7,7 @@ bool portal_contains(const Point *vertices,const uint8_t *indices,unsigned count
 // A nearby contact projected into the opening, including closed door sensors.
 bool portal_nearby(const Point *vertices,const uint8_t *indices,unsigned count,Point normal,Point center);
 float portal_body_height(Point normal);
+bool portal_near_floor_edge(const Point *vertices,unsigned count,float x,float z);
 bool portal_floor_rim(const Point *vertices,unsigned count,Point normal,Point from,Point to,float *fraction);
 // Test the swept body center, including gravity/platform motion. Intent also
 // permits transfer when the capsule stops on a BSP seam just before its plane.

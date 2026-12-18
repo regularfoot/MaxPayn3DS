@@ -1,4 +1,5 @@
 #include "../source/native/world_depth.h"
+#include "../source/native/sampling.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -39,7 +40,71 @@ static void test_wide_lens(void){
         assert(fabsf(half_height-.08f*tanf(normal*.5f))<.00001f);
     }
 }
+static void test_cast_bounds(void){
+    assert(!cast_in_view(12,0,140,cast_slope(1)));
+    assert(!cast_in_view(12,0,-140,cast_slope(1)));
+    assert(cast_in_view(140,0,0,cast_slope(1)));
+    assert(cast_in_view(.08f,2,2,cast_slope(.2f)));
+    assert(!cast_in_view(10,0,28,cast_slope(1)));
+    assert(cast_in_view(10,0,28,cast_slope(2.5f)));
+    for(unsigned deg=10;deg<=180;deg++){
+        float scale=deg/62.f, slope=cast_slope(scale), edge=tanf(camera_fov(scale)*.5f);
+        for(float depth=.08f;depth<300;depth*=1.5f){
+            float y=depth*edge+2, x=(depth+.064f)*edge*(400.f/240.f)+2;
+            assert(cast_in_view(depth,x,y,slope));
+            assert(cast_in_view(depth,-x,-y,slope));
+        }
+    }
+}
+static void test_cast_windows(void){
+    CastWindow view=cast_window(cast_slope(1));
+    CastWindow left={INFINITY,-INFINITY,INFINITY,-INFINITY};
+    assert(cast_project(&left,10,-8,-2));
+    assert(cast_project(&left,10,-5,2));
+    assert(cast_intersect(&view,left));
+    // Two individually visible openings can have disjoint stencil masks.
+    CastWindow right={INFINITY,-INFINITY,INFINITY,-INFINITY};
+    assert(cast_project(&right,20,10,-3));
+    assert(cast_project(&right,20,12,3));
+    assert(!cast_intersect(&view,right));
+    view=cast_window(cast_slope(1));
+    assert(cast_intersect(&view,right));
+    CastWindow near={INFINITY,-INFINITY,INFINITY,-INFINITY};
+    assert(!cast_project(&near,-1,0,0));
+    assert(!cast_project(&near,.08f,1,1));
+    for(unsigned deg=30;deg<=155;deg++){
+        float s=cast_slope(deg/62.f);
+        for(float depth=.26f;depth<200;depth*=1.6f){
+            // A corner grazing the outer stereo eye must remain visible.
+            CastWindow edge={INFINITY,-INFINITY,INFINITY,-INFINITY};
+            view=cast_window(s);
+            assert(cast_project(&edge,depth,view.right*depth+.064f,view.top*depth));
+            assert(cast_intersect(&view,edge));
+        }
+    }
+}
+static void test_sampling(void){
+    Sampling s={0};
+    assert(sampling_double(&s,false,100)); // ignore timing from the previous level
+    for(unsigned i=0;i<60;i++){
+        assert(sampling_double(&s,false,15));
+        assert(sampling_double(&s,false,10));
+    }
+    assert(sampling_double(&s,false,14));
+    assert(sampling_double(&s,false,14));
+    assert(!sampling_double(&s,false,15));
+    for(unsigned i=0;i<119;i++)assert(!sampling_double(&s,false,6));
+    assert(!sampling_double(&s,false,8));
+    for(unsigned i=0;i<119;i++)assert(!sampling_double(&s,false,5));
+    assert(sampling_double(&s,false,7));
+    assert(!sampling_double(&s,false,20));
+    for(unsigned i=0;i<180;i++)assert(!sampling_double(&s,true,1));
+    assert(sampling_double(&s,false,30)); // ignore previous stereo interval
+}
 int main(void){
+    test_cast_windows();
+    test_sampling();
+    test_cast_bounds();
     test_aperture_overlap();
     test_wide_lens();
     assert(fog_use_linear(.08f,291,0,85));

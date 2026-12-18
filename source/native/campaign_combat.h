@@ -8,6 +8,9 @@ typedef struct {
     bool active,exploding,resting,dropped;
 } Projectile;
 extern Projectile campaign_projectiles[PROJECTILE_LIMIT];
+// Casings have a separate, bounded pool so a burst cannot displace live rounds.
+bool combat_eject_case(Projectile *p,const char *name,int side,float yaw);
+void combat_tick_case(Projectile *p,float dt,bool silent);
 void combat_slow_rounds(bool enabled);
 void combat_set_health_scales(float player,float enemy);
 bool combat_open(void);
@@ -23,6 +26,8 @@ bool combat_footstep(const char *effect,unsigned owner,unsigned room,Point feet,
 void combat_tick(float dt,Effects *effects);
 void combat_settle_drops(float dt);
 void combat_capture_supports(void);
+bool combat_supported(const Projectile *p);
+void combat_restore_supports(void);
 void combat_ride_supports(float dt);
 typedef struct {unsigned timed;float health,slow;} KillRewards;
 KillRewards combat_take_rewards(void);

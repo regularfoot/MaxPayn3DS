@@ -23,7 +23,8 @@ uint32_t hidKeysDown(void){return inputs[step-1];}
 uint32_t hidKeysHeld(void){return hidKeysDown();}
 void hidTouchRead(touchPosition *p){*p=taps[step-1];}
 u64 svcGetSystemTick(void){return SYSCLOCK_ARM11*(u64)(step+1)/60;}
-unsigned pose_bank_count(void){return 0;}
+static unsigned pose_count;
+unsigned pose_bank_count(void){return pose_count;}
 static int16_t applied_bias[3];
 void gyro_set_bias(const int16_t bias[3]){memcpy(applied_bias,bias,sizeof applied_bias);}
 void gyro_prepare(bool enabled){(void)enabled;}
@@ -47,34 +48,33 @@ static UiChoice pause_input(uint32_t key,int x,bool can_save){
     ui_save_slot=0;
     return menu_loop(true,can_save,NULL,NULL);
 }
-static void graphics_checks(void){
-    assert(menu_entries(GRAPHICS)==2 && menu_rows(GRAPHICS)==2);
-    UiSettings before=ui_settings;bool dirty=settings_dirty;
-    new_model=true;ui_settings.sky_textures=ui_settings.world_textures=0;
-    assert(menu_entries(GRAPHICS)==3 && menu_rows(GRAPHICS)==3);
-    ui_apply_graphics();
-    assert(graphics_mode==GRAPHICS_QUALITY && ui_texture_limit(true)==2048);
-    step=steps=0;
-    tap(230,172);tap(50,120);tap(270,180);
-    assert(menu_loop(false,false,NULL,NULL)==UI_EXIT && profile==GRAPHICS_MAXIMUM);
-    assert(graphics_mode==GRAPHICS_QUALITY);
-    settings_dirty=false;write_settings();assert(!profile_dirty);
-    profile=GRAPHICS_PERFORMANCE;read_profile();ui_apply_graphics();
-    assert(graphics_mode==GRAPHICS_MAXIMUM);
-    assert(change(GRAPHICS_PROFILE,1) && ui_texture_limit(true)==512);
-    assert(change(GRAPHICS_PROFILE,1) && ui_texture_limit(true)==2048);
-    ui_settings.sky_textures=3;assert(ui_texture_limit(true)==512);
-    ui_settings.world_textures=2;assert(ui_texture_limit(false)==256);
-    new_model=false;ui_apply_graphics();assert(graphics_mode==GRAPHICS_PERFORMANCE);
-    assert(remove(profile_path)==0);
-    ui_settings=before;settings_dirty=dirty;profile_dirty=false;
+static void options_checks(void){
+    // Every option fits on one page. Only a loaded game has animations.
+    for(unsigned model=0;model<2;model++){
+        new_model=model;
+        assert(menu_entries(OPTIONS)==7 && menu_rows(OPTIONS)==7);
+        assert(!entry_rect(OPTIONS,6,false).w);
+        assert(entry_rect(OPTIONS,6,true).w==300);
+        assert(!menu_selectable(OPTIONS,6,false) && !menu_selectable(OPTIONS,6,true));
+        pose_count=1;
+        for(int i=0;i<6;i++)assert(menu_selectable(OPTIONS,i,false));
+        for(int i=4;i<=5;i++){
+            int column=0;
+            assert(menu_move(OPTIONS,i,KEY_DDOWN,true,&column)==6);
+            assert(menu_move(OPTIONS,6,KEY_DUP,true,&column)==i);
+        }
+        step=steps=0;tap(50,165);tap(100,220);
+        assert(menu_loop(true,false,NULL,NULL)==UI_ANIMATIONS);
+        pose_count=0;
+    }
+    new_model=false;
 }
 static void quicksave_checks(void){
     char scratch[48];
     snprintf(scratch,sizeof scratch,"quickslot-%ld",(long)getpid());
     assert(!mkdir(scratch,0700) && !chdir(scratch));
     assert(!mkdir("sdmc:",0700) && !mkdir("sdmc:/3ds",0700) && !mkdir("sdmc:/3ds/maxpayne",0700));
-    graphics_checks();
+    options_checks();
     for(int row=ROOT_QUICKSAVE;row<=ROOT_QUICKLOAD;row++){
         TouchRect r=entry_rect(ROOT,row,true);
         assert(text_width(root[row].name,14)<=r.w-18 && !entry_rect(ROOT,row,false).w);
@@ -128,8 +128,8 @@ static void navigation_checks(void){
     at=menu_move(OPTIONS,at,KEY_DRIGHT,false,&column);assert(at==1);
     at=menu_move(OPTIONS,at,KEY_DDOWN,false,&column);assert(at==3);
     at=menu_move(OPTIONS,at,KEY_DDOWN,false,&column);assert(at==5);
-    at=menu_move(OPTIONS,at,KEY_DDOWN,false,&column);assert(at==6); // Next page; animation gallery is disabled.
-    at=menu_move(OPTIONS,at,KEY_DUP,false,&column);assert(at==4);
+    at=menu_move(OPTIONS,at,KEY_DDOWN,false,&column);assert(at==5); // No gallery from the title screen.
+    at=menu_move(OPTIONS,at,KEY_DUP,false,&column);assert(at==3);
     column=0;assert(menu_move(SETS,0,KEY_DDOWN,false,&column)==2);
     assert(menu_move(SETS,2,KEY_DRIGHT,false,&column)==3);
     assert(menu_move(SETS,3,KEY_DUP,false,&column)==1);
@@ -180,8 +180,8 @@ static void navigation_checks(void){
 static void submenu_checks(void){
     uint8_t horizontal=ui_settings.stick_horizontal,gyro=ui_settings.gyro;
     ui_settings.stick_horizontal=100;ui_settings.gyro=1;
-    // Enter through the second Options page, then use both Back actions.
-    step=steps=0;tap(230,172);tap(230,221);tap(50,65); // Controls
+    // Enter through Controls, then use both Back actions.
+    step=steps=0;tap(230,172);tap(50,165); // Controls
     tap(230,115); // Gyroscope
     tap(50,100); // Gyro sensitivity
     inputs[steps++]=KEY_B;inputs[steps++]=KEY_B;
@@ -232,11 +232,7 @@ int main(void){
     tap(64,170); // Drag to zero (the sensitivity slider starts at 25 instead).
     tap(280,170); // One half-degree step from zero.
     tap(260,20); // Back -> Options.
-    tap(50,120); // Graphics.
-    tap(270,160); // Old 3DS sky: Auto -> 128.
-    tap(270,160); // 128 -> 256.
-    tap(260,20); // Back -> Options.
-    tap(50,170); // Gameplay.
+    tap(50,120); // Gameplay.
     tap(220,135); // Auto Aim.
     tap(230,221); // Second page.
     tap(200,62); // Auto weapon switch.
@@ -250,7 +246,7 @@ int main(void){
     assert(ui_settings.stick_vertical==100);
     assert(ui_settings.gyro==1 && ui_settings.gyro_deadzone==1);
     assert(ui_settings.gyro_horizontal==105 && ui_settings.gyro_vertical==100);
-    assert(ui_texture_limit(true)==256 && ui_texture_limit(false)==128);
+    assert(ui_settings.sky_textures==0 && ui_settings.world_textures==0);
     assert(ui_settings.autoaim && ui_settings.autoswitch);
     assert(ui_settings.voice!=initial_voice);
     for(enum Page p=ROOT;p<=GYRO_SENSITIVITY;p++){

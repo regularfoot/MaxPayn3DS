@@ -325,13 +325,17 @@ static int boot(const char *stage){
     if(!file || fseek(file,12,SEEK_SET) || fread(&room,4,1,file)!=1)return 2;
     fseek(file,4,SEEK_CUR);fread(&director.state[0].position,sizeof(Point),1,file);fclose(file);
     director.state[0].room=room;track_start=true;director_start();
-    // Both openings hold a black frame while a stationary timer queues the camera.
+    // A black frame can hide a camera relay or the actual player placement.
     // Reproduce the controls=true state stored in an old entry checkpoint.
-    bool staged=!strcmp(stage,"p3_l5-1") || !strcmp(stage,"p1_l1-1");
+    bool placement=!strcmp(stage,"p3_l3-2");
+    bool staged=placement || !strcmp(stage,"p1_l6") || !strcmp(stage,"p3_l5-1") || !strcmp(stage,"p1_l1-1");
     bool had_controls=director.controls;
     if(presentation.fade_from==0x000000ff && presentation.fade_to==0x000000ff)
         director_hold_opening_controls();
-    if(staged && (!had_controls || director.controls))return 6;
+    if(staged && (!had_controls || director.controls)){
+        fprintf(stderr,"Unprotected staging area on %s\n",stage);
+        return 6;
+    }
     bool held_for_opening=had_controls && !director.controls;
     if(held_for_opening)printf("OPENING_HOLD\t%s\n",stage);
     unsigned tick;
@@ -342,12 +346,18 @@ static int boot(const char *stage){
     }
     printf("BOOT\t%s\t%s\t%u\n",stage,director.failed?"FAILED":tick==9000?"WAITING":saw_start?"COMPLETE":"GAMEPLAY",tick);
     if(held_for_opening){
-        if(!saw_start || !director.controls || director.state[0].dead || director.reload){
+        if((!placement && !saw_start) || !director.controls || director.state[0].dead || director.reload){
             fprintf(stderr,"Opening on %s did not return control to a living player\n",stage);
             return 6;
         }
         director_hold_opening_controls();
         if(!director.controls)return 6;
+        if(placement){
+            unsigned landing=director_find("::startroom::startpoint");
+            if(landing>=director.count || tick<73 || tick>77 ||
+               director.state[0].room!=director.state[landing].room ||
+               memcmp(&director.state[0].position,&director.state[landing].position,sizeof(Point)))return 6;
+        }
         if(!strcmp(stage,"p3_l5-1")){
             unsigned landing=director_find("::newroom::wp03");
             if(landing>=director.count || director.state[0].room!=director.state[landing].room)return 6;

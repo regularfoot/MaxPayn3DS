@@ -43,33 +43,6 @@ static const char *legacy_config="sdmc:/3ds/maxpayne/settings.bin";
 static const char *config="sdmc:/3ds/maxpayne/settings-v2.bin";
 static const char *config_temp="sdmc:/3ds/maxpayne/settings-v2.tmp";
 static bool settings_dirty;
-// Keep MPS2 readable by earlier builds sharing the same SD card.
-static const char *profile_path="sdmc:/3ds/maxpayne/graphics.bin";
-static const char *profile_temp="sdmc:/3ds/maxpayne/graphics.tmp";
-static uint8_t profile=GRAPHICS_QUALITY;
-static bool profile_dirty;
-GraphicsMode graphics_mode;
-void ui_apply_graphics(void){
-    graphics_mode=new_model?(GraphicsMode)profile:GRAPHICS_PERFORMANCE;
-}
-static void read_profile(void){
-    if(!new_model)return;
-    FILE *f=fopen(profile_path,"rb");
-    if(!f)f=fopen(profile_temp,"rb");
-    if(!f)return;
-    int mode=fgetc(f);
-    if(mode>=GRAPHICS_PERFORMANCE && mode<=GRAPHICS_MAXIMUM && fgetc(f)==EOF)profile=mode;
-    fclose(f);
-}
-
-static const unsigned texture_sizes[]={0,128,256,512,1024};
-
-unsigned ui_texture_limit(bool sky){
-    if(!new_model)return sky && ui_settings.sky_textures==2?256:128;
-    unsigned option=sky?ui_settings.sky_textures:ui_settings.world_textures;
-    return option?texture_sizes[option]:sky && profile!=GRAPHICS_PERFORMANCE?2048:512;
-}
-
 static void box(int x,int y,int w,int h,uint16_t color) {
     int x1=x+w<W?x+w:W,y1=y+h<H?y+h:H;
     if (x<0) x=0;
@@ -340,7 +313,6 @@ bool ui_init(uint16_t *fb,bool enhanced) {
        fread(&menu_art,sizeof menu_art,1,file)==1 && fgetc(file)==EOF;
     fclose(file);
     read_settings();
-    read_profile();
     FILE *map=campaign_file("tutorial.mpc");full_training=map!=NULL;if(map)fclose(map);
     return ok;
 }
@@ -374,11 +346,11 @@ static void tile(int x,int y,int w,int h,const char *name,bool on,bool current,i
     if (icon>=0) glyph_icon(x+10,y+(h-16)/2,icon,current?WHITE:on?MUTED:GREY);
     label(x+(icon>=0?34:12),y+(h-26)/2,1,name,color,x+w-3);
 }
-enum Page { ROOT, DIFFICULTY, OPTIONS, SETS, CONTROLS, MOVE, COMBAT, WEAPONS, GENERAL, SOUND, CREDITS, QUIT, LOAD_SLOTS, SAVE_SLOTS, TRAIN_MENU, GYRO_MENU, AIM_MENU, GRAPHICS, GYRO_SENSITIVITY };
+enum Page { ROOT, DIFFICULTY, OPTIONS, SETS, CONTROLS, MOVE, COMBAT, WEAPONS, GENERAL, SOUND, CREDITS, QUIT, LOAD_SLOTS, SAVE_SLOTS, TRAIN_MENU, GYRO_MENU, AIM_MENU, GYRO_SENSITIVITY };
 enum Action { PRESET,RESUME,TRAIN,NEWGAME,LEAVE,BACK,SUB,CHANGE,INFO,BONUS,AUTHORED,ANIMATIONS,CALIBRATE,QUICKSAVE,QUICKLOAD };
 typedef struct {const char *name;int action,argument;} Entry;
 typedef struct {const char *name;const Entry *list;int count;enum Page parent;} PageDef;
-enum Setting { DEAD,VOLUME,MUSIC,INVERT,TIPS,RETICLE,AUTOAIM,LOCK,AUTOSWITCH,SLOW_ASSIST,RECENTER,QUICKAIM,GYRO_AIM,GYRO_HORIZONTAL,GYRO_VERTICAL,STICK_X,STICK_Y,TOUCH_X,TOUCH_Y,WORLD_TEXTURES,SKY_TEXTURES,VOICE,GYRO_DEADZONE,GRAPHICS_PROFILE };
+enum Setting { DEAD,VOLUME,MUSIC,INVERT,TIPS,RETICLE,AUTOAIM,LOCK,AUTOSWITCH,SLOW_ASSIST,RECENTER,QUICKAIM,GYRO_AIM,GYRO_HORIZONTAL,GYRO_VERTICAL,STICK_X,STICK_Y,TOUCH_X,TOUCH_Y,VOICE,GYRO_DEADZONE };
 enum { ROOT_QUICKSAVE=8, ROOT_QUICKLOAD };
 static const Entry root[]={
     {MP_TEXT("Продолжить","Continue"),RESUME,0},{MP_TEXT("Обучение","Tutorial"),SUB,TRAIN_MENU},{MP_TEXT("Новая игра","New Game"),SUB,DIFFICULTY},{MP_TEXT("Загрузка","Load Game"),SUB,LOAD_SLOTS},
@@ -389,9 +361,9 @@ static const Entry training[]={{MP_TEXT("Обучение","Tutorial"),AUTHORED,
 static const Entry difficulty[]={{MP_TEXT("Беглец","Fugitive"),NEWGAME,FUGITIVE},{MP_TEXT("Крутой коп","Hard-Boiled"),NEWGAME,HARD_BOILED},{MP_TEXT("Смерть по прибытии","Dead on Arrival"),NEWGAME,DEAD_ON_ARRIVAL},{MP_TEXT("Минута Нью-Йорка","New York Minute"),NEWGAME,NEW_YORK_MINUTE},{MP_TEXT("Последняя схватка","Last Challenge"),BONUS,0}};
 static const Entry options[]={
     {MP_TEXT("Чувствительность","Aim"),SUB,AIM_MENU},{MP_TEXT("Гироскоп","Gyroscope"),SUB,GYRO_MENU},
-    {MP_TEXT("Графика","Graphics"),SUB,GRAPHICS},{MP_TEXT("Звук","Sound"),SUB,SOUND},
-    {MP_TEXT("Игра","Gameplay"),SUB,GENERAL},{MP_TEXT("Схемы управления","Presets"),SUB,SETS},
-    {MP_TEXT("Управление","Controls"),SUB,CONTROLS},{MP_TEXT("Анимации персонажа","Character Animations"),ANIMATIONS,0}};
+    {MP_TEXT("Игра","Gameplay"),SUB,GENERAL},{MP_TEXT("Звук","Sound"),SUB,SOUND},
+    {MP_TEXT("Управление","Controls"),SUB,CONTROLS},{MP_TEXT("Схемы управления","Presets"),SUB,SETS},
+    {MP_TEXT("Анимации персонажа","Character Animations"),ANIMATIONS,0}};
 static const Entry sets[]={{MP_TEXT("1   Стандарт","1   Standard"),PRESET,0},{MP_TEXT("2   Левша","2   Left-Handed"),PRESET,1},{MP_TEXT("3   Кнопки X / Y","3   Swap X / Y"),PRESET,2},{MP_TEXT("4   Левша и X / Y","4   Left-Handed + X / Y"),PRESET,3}};
 static const Entry controls[]={{MP_TEXT("Движение","Movement"),SUB,MOVE},{MP_TEXT("Бой и камера","Combat and Camera"),SUB,COMBAT},{MP_TEXT("Оружие","Weapons"),SUB,WEAPONS},{MP_TEXT("Гироскоп","Gyroscope"),SUB,GYRO_MENU},{MP_TEXT("Чувствительность","Aim Sensitivity"),SUB,AIM_MENU}};
 static const Entry gyro_options[]={{MP_TEXT("Управление наклоном","Tilt to Aim"),CHANGE,GYRO_AIM},
@@ -402,9 +374,6 @@ static const Entry gyro_sensitivity[]={{MP_TEXT("По горизонтали","H
 static const Entry aim_options[]={
     {MP_TEXT("Стик по горизонтали","Stick Horizontal"),CHANGE,STICK_X},{MP_TEXT("Стик по вертикали","Stick Vertical"),CHANGE,STICK_Y},
     {MP_TEXT("Экран по горизонтали","Touch Horizontal"),CHANGE,TOUCH_X},{MP_TEXT("Экран по вертикали","Touch Vertical"),CHANGE,TOUCH_Y}};
-static const Entry graphics[]={
-    {MP_TEXT("Текстуры окружения","World Textures"),CHANGE,WORLD_TEXTURES},{MP_TEXT("Текстуры неба","Sky Textures"),CHANGE,SKY_TEXTURES},
-    {MP_TEXT("Режим","Preset"),CHANGE,GRAPHICS_PROFILE}};
 static const Entry movement[]={{MP_TEXT("Движение   /   Circle Pad","Move   /   Circle Pad"),INFO,0},{MP_TEXT("Присесть","Crouch"),INFO,1},{MP_TEXT("Прыжок   /   B","Jump   /   B"),INFO,0},{MP_TEXT("Действие   /   A","Interact   /   A"),INFO,0},{"Bullet Time   /   ZL",INFO,2},{MP_TEXT("Прыжок с уклонением","Shoot-Dodge"),INFO,3}};
 static const Entry combat[]={{MP_TEXT("Выстрел   /   R","Fire   /   R"),INFO,0},{MP_TEXT("Перезарядка   /   X","Reload   /   X"),INFO,0},{MP_TEXT("Болеутоляющее   /   SELECT","Painkiller   /   SELECT"),INFO,0},{MP_TEXT("Быстрый прицел","Quick Aim"),CHANGE,QUICKAIM},{MP_TEXT("Инверсия камеры","Invert Camera"),CHANGE,INVERT}};
 static const Entry weapons[]={{MP_TEXT("Иконка оружия / Y","Weapon Icon / Y"),INFO,0},{MP_TEXT("Холодное оружие","Melee Weapons"),INFO,0},{MP_TEXT("Пистолеты","Pistols"),INFO,0},{MP_TEXT("Дробовики","Shotguns"),INFO,0},{MP_TEXT("Автоматы","Automatic Weapons"),INFO,0},{MP_TEXT("Метательное оружие","Throwables"),INFO,0},{MP_TEXT("Снайперская винтовка","Sniper Rifle"),INFO,4}};
@@ -417,7 +386,7 @@ static const PageDef pages[]={PAGE(MP_TEXT("Главное меню","Main Menu"
     PAGE(MP_TEXT("Бой и камера","Combat and Camera"),combat,CONTROLS),PAGE(MP_TEXT("Оружие","Weapons"),weapons,CONTROLS),PAGE(MP_TEXT("Игра","Gameplay"),general,OPTIONS),
     PAGE(MP_TEXT("Звук","Sound"),sound,OPTIONS),{MP_TEXT("Авторы","Credits"),NULL,0,ROOT},PAGE(MP_TEXT("Выход","Exit"),quit,ROOT),{MP_TEXT("Загрузка","Load Game"),NULL,SAVE_COUNT,ROOT},{MP_TEXT("Сохранение","Save Game"),NULL,SAVE_COUNT-2,ROOT},PAGE(MP_TEXT("Обучение","Tutorial"),training,ROOT),
     PAGE(MP_TEXT("Гироскоп","Gyroscope"),gyro_options,OPTIONS),
-    PAGE(MP_TEXT("Чувствительность","Aim Sensitivity"),aim_options,OPTIONS),PAGE(MP_TEXT("Графика","Graphics"),graphics,OPTIONS),PAGE(MP_TEXT("Гироскоп","Gyroscope"),gyro_sensitivity,GYRO_MENU)};
+    PAGE(MP_TEXT("Чувствительность","Aim Sensitivity"),aim_options,OPTIONS),PAGE(MP_TEXT("Гироскоп","Gyroscope"),gyro_sensitivity,GYRO_MENU)};
 void ui_animation_card(const char *name,unsigned clip,unsigned total){
     char caption[64];heading(MP_TEXT("Анимации персонажа","Character Animations"));back_button();snprintf(caption,sizeof caption,"%u / %u",clip,total);
     label(12,57,0,caption,MUTED,310);paragraph(12,83,0,name,3,WHITE);
@@ -436,21 +405,10 @@ static uint8_t *setting(int id) {
     case STICK_Y:return &ui_settings.stick_vertical;
     case TOUCH_X:return &ui_settings.touch_horizontal;
     case TOUCH_Y:return &ui_settings.touch_vertical;
-    case WORLD_TEXTURES:return &ui_settings.world_textures;
-    case SKY_TEXTURES:return &ui_settings.sky_textures;
-    case GRAPHICS_PROFILE:return &profile;
     case VOICE:return &ui_settings.voice;
     default:return &ui_settings.tips;}
 }
 static void write_settings(void){
-    if(profile_dirty){
-        FILE *f=fopen(profile_temp,"wb");
-        if(f){
-            bool ok=fputc(profile,f)!=EOF;
-            if(fclose(f))ok=false;
-            if(ok && !rename(profile_temp,profile_path))profile_dirty=false;
-        }
-    }
     if(!settings_dirty)return;
     FILE *file=fopen(config_temp,"wb");
     if(!file)return;
@@ -476,9 +434,6 @@ static bool change(int id,int step){
     }else{
         int limit;
         if(id==VOICE)limit=bank_voice_languages()==3?2:1;
-        else if(id==WORLD_TEXTURES)limit=new_model?4:1;
-        else if(id==SKY_TEXTURES)limit=new_model?5:3;
-        else if(id==GRAPHICS_PROFILE)limit=new_model?3:1;
         else if(id==RETICLE)limit=3;
         else limit=(id>=INVERT)?2:5;
         if(limit==1)return false;
@@ -486,8 +441,7 @@ static bool change(int id,int step){
         next=(current+step+limit)%limit;
     }
     *value=next;
-    if(id==GRAPHICS_PROFILE)profile_dirty=true;
-    else settings_dirty=true;
+    settings_dirty=true;
     return true;
 }
 static uint32_t swap_keys(uint32_t keys,uint32_t a,uint32_t b) {
@@ -508,7 +462,7 @@ static unsigned modes;
 static bool slot_valid[SAVE_BONUS+1],slot_checked[SAVE_BONUS+1],any_save,allow_save,cleared;
 static bool check_slot(unsigned i){
     if(!slot_checked[i]){
-        slot_valid[i]=save_loadable_info(i,slot_info+i);
+        slot_valid[i]=i<2?save_loadable_info(i,slot_info+i):save_menu_info(i,slot_info+i);
         slot_checked[i]=true;
     }
     return slot_valid[i];
@@ -517,8 +471,8 @@ static void refresh_shortcuts(bool paused){
     cleared=save_completed();modes=save_unlocked_modes();
     memset(slot_checked,0,sizeof slot_checked);
     memset(slot_valid,0,sizeof slot_valid);
-    // The writer is drained before the menu opens. Stop at the first valid
-    // save here and defer the rest of the SD reads until browsing the list.
+    // Always check the active shortcut directly. The manual slots can use
+    // headers validated during the intro or after a completed save.
     any_save=check_slot(paused?1:0);
     for(unsigned i=0;!any_save && i<=SAVE_BONUS;i++)any_save=check_slot(i);
 }
@@ -540,7 +494,6 @@ static void refresh_slots(void) {
     fclose(file);
 }
 static int menu_entries(enum Page page){
-    if(page==GRAPHICS && !new_model)return 2;
     if(page==LOAD_SLOTS)return SAVE_COUNT+slot_valid[SAVE_TRAINING]+slot_valid[SAVE_BONUS];
     return pages[page].count;
 }
@@ -589,9 +542,9 @@ static bool enabled(const Entry *e,bool paused) {
         (e->action!=SUB || e->argument!=LOAD_SLOTS || any_save) && (e->action!=SUB || e->argument!=SAVE_SLOTS || allow_save);}
 enum { ROOT_Y=40, ROOT_PITCH=54, MENU_Y=46, MENU_PITCH=40 };
 static int menu_rows(enum Page page){
-    if(page==GRAPHICS && new_model)return 3;
+    if(page==OPTIONS)return pages[OPTIONS].count;
     if(page==ROOT)return pages[ROOT].count;
-    if(page==AIM_MENU || page==GRAPHICS || page==GYRO_SENSITIVITY)return 2;
+    if(page==AIM_MENU || page==GYRO_SENSITIVITY)return 2;
     if(page==SOUND)return 3;
     if(page==GYRO_MENU)return 4;
     if(page==GENERAL || page==COMBAT || page==LOAD_SLOTS || page==SAVE_SLOTS)return 4;
@@ -612,8 +565,9 @@ static TouchRect entry_rect(enum Page page,int row,bool paused){
         if((!paused && row==7) || (paused && row==2))return (TouchRect){163,202,147,30};
         return (TouchRect){0};
     }
-    if(page==GRAPHICS && new_model)return (TouchRect){10,44+56*row,300,52};
-    if(page==AIM_MENU || page==GRAPHICS || page==GYRO_SENSITIVITY)return (TouchRect){10,46+82*row,300,76};
+    if(page==OPTIONS && row==6)
+        return paused?(TouchRect){10,205,300,30}:(TouchRect){0};
+    if(page==AIM_MENU || page==GYRO_SENSITIVITY)return (TouchRect){10,46+82*row,300,76};
     if(page==SOUND)return row==2?(TouchRect){10,172,300,33}:(TouchRect){10,46+62*row,300,58};
     if(page==GYRO_MENU){
         const TouchRect rows[]={{10,46,300,33},{10,83,300,33},{10,120,300,76},{10,200,300,33}};
@@ -738,7 +692,7 @@ static void draw_menu(enum Page page,int selected,int top,bool paused,int card){
         if(e->action!=CHANGE){
             int px=page==ROOT?17:16;
             if(e->action==QUICKSAVE || e->action==QUICKLOAD)px=14;
-            if(page==SETS || page==DIFFICULTY || page==OPTIONS ||
+            if(page==SETS || page==DIFFICULTY || (page==OPTIONS && r.h>=42) ||
                (r.h>=42 && text_width(name,px)>r.w-18))wrap_px(r.x+10,r.y+5,r.x+r.w-8,px,name,2,18,color);
             else text_px(r.x+10,r.y+(r.h-22)/2,px,name,color,r.x+r.w-8);
             if(e->action==PRESET && e->argument==ui_settings.scheme)box(r.x+r.w-6,r.y+4,3,r.h-8,ACCENT);
@@ -757,15 +711,6 @@ static void draw_menu(enum Page page,int selected,int top,bool paused,int card){
             box(266,y,36,28,LINE);centered(266,y,36,21,"+",PAPER);
             box(64,y+12,192,4,LINE);int marker=64+(value-setting_min(e->argument))*192/(maximum-setting_min(e->argument));
             box(64,y+12,marker-64,4,ACCENT);box(marker-2,y+6,4,16,PAPER);
-        }else if(page==GRAPHICS){
-            char text[64];bool sky=e->argument==SKY_TEXTURES;
-            if(e->argument==GRAPHICS_PROFILE){
-                static const char *names[]={MP_TEXT("Производительность","Performance"),MP_TEXT("Качество","Quality"),MP_TEXT("Максимум","Maximum")};
-                snprintf(text,sizeof text,"< %s >",names[value]);
-            }else if(new_model && !value)
-                snprintf(text,sizeof text,MP_TEXT("< Авто до %u >","< Auto up to %u >"),ui_texture_limit(sky));
-            else snprintf(text,sizeof text,(!new_model && !sky)?"%u":"< %u >",ui_texture_limit(sky));
-            centered(r.x+8,r.y+(new_model?21:32),r.w-16,new_model?17:20,text,PAPER);
         }else if(e->argument==VOICE){
             box(r.x+r.w-82,r.y+5,74,r.h-10,LINE);centered(r.x+r.w-82,r.y+8,74,13,value?"English":MP_TEXT("Русский","Russian"),PAPER);
         }else if(e->argument==RETICLE){const char *styles[]={MP_TEXT("Крест","Cross"),MP_TEXT("Точка","Dot"),MP_TEXT("Круг","Circle")};text_px(r.x+r.w-65,r.y+7,12,styles[value],PAPER,r.x+r.w-5);}
@@ -780,9 +725,7 @@ static void draw_menu(enum Page page,int selected,int top,bool paused,int card){
         if(next<top || next>=top+rows){
             box(170,210,140,26,PANEL);centered(170,215,140,14,next>top?MP_TEXT("Дальше >","More >"):MP_TEXT("< Сначала","< First"),PAPER);
         }
-    }else if(page==GRAPHICS)text_px(10,218,11,new_model && profile==GRAPHICS_MAXIMUM?
-        MP_TEXT("После загрузки уровня   /   2× только в 2D","Next level load   /   2x AA in 2D only"):
-        MP_TEXT("После загрузки уровня","Applies on next level load"),MUTED,310);
+    }
     flush();
 }
 static void calibrate_gyro(void){
@@ -853,7 +796,7 @@ static UiChoice menu_loop(bool paused,bool can_save,UiPauseFrame redraw,void *co
             }
         }
         if(!down){
-            bool adjusting=page==OPTIONS || page==CONTROLS || page==GYRO_MENU || page==AIM_MENU || page==GRAPHICS || page==GYRO_SENSITIVITY;
+            bool adjusting=page==OPTIONS || page==CONTROLS || page==GYRO_MENU || page==AIM_MENU || page==GYRO_SENSITIVITY;
             if(redraw && page!=CREDITS && (!adjusting || tick-last_frame>=SYSCLOCK_ARM11/15)){
                 redraw(fminf(.075f,(tick-last_frame)/(float)SYSCLOCK_ARM11),context);
                 last_frame=tick;
@@ -901,7 +844,7 @@ static UiChoice menu_loop(bool paused,bool can_save,UiPauseFrame redraw,void *co
                     }else if((id==VOLUME || id==MUSIC || id==DEAD) && pt.py>=r.y+r.h/2){
                         int x=pt.px-r.x-10;if(x<0)x=0;if(x>r.w-20)x=r.w-20;
                         *setting(id)=(x*4+(r.w-20)/2)/(r.w-20);settings_dirty=true;accept=false;
-                    }else if(page==GRAPHICS && pt.px<r.x+r.w/2){accept=false;down|=KEY_DLEFT;}
+                    }
                 }
                 break;
             }

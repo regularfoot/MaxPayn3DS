@@ -38,6 +38,7 @@ typedef struct {uint32_t type;DropGrant grant[2];} Drop;
 static Drop *drops;
 static unsigned drop_count;
 static unsigned type_count;
+static uint32_t case_seed;
 static KillRewards rewards;
 static ShotTarget *targets;
 static uint16_t *target_ids;
@@ -49,6 +50,9 @@ static Point resting_velocity[PROJECTILE_LIMIT];
 // NPC animation events occur after Max has moved for this tick. Start a new
 // round at that instant, rather than giving it the elapsed tick for free.
 static bool just_emitted[PROJECTILE_LIMIT];
+// The last character touched by a bouncing projectile, encoded as slot + 1.
+// The same capsule may still contain it on the next simulation tick.
+static uint16_t deflected_by[PROJECTILE_LIMIT];
 
 void combat_close(void) {
     memset(blood_decals,0,sizeof blood_decals);
@@ -63,6 +67,7 @@ void combat_close(void) {
     for(unsigned i=0;i<PROJECTILE_LIMIT;i++)resting_support[i]=(PlatformContact){.prop=-1};
     memset(resting_velocity,0,sizeof resting_velocity);
     memset(just_emitted,0,sizeof just_emitted);
+    memset(deflected_by,0,sizeof deflected_by);
 }
 static bool read_drops(FILE *file,unsigned types_count){
     struct {char tag[4];uint32_t count;} h;
@@ -149,6 +154,7 @@ bool combat_open(void) {
     fclose(file);
     if(!ok) {combat_close();return false;}
     type_count=h.types;
+    case_seed=1;
     const char *const blood[]={"blood_bullet","blood_bullet_small","blood_bullet_large"};
     for(unsigned i=0;visuals && i<3;i++){
         int id=projectile_id(blood[i]);if(id>=0)blood_decals[i]=visuals[id].decal;
@@ -256,11 +262,18 @@ typedef struct {
     int actor,prop;
     float travel;
     bool geometry_only,large,emitted,continuing;
+    uint16_t deflected_by;
     uint32_t *pierced;
 } RayPath;
 static bool cast_body(RayPath *ray,float limit){
     int slot;
     Hit impact;
+    if(ray->deflected_by){
+        ShotTarget *last=&targets[ray->deflected_by-1];
+        // Keep the 3 cm surface bias inside the same continuous contact.
+        if(last->active && scene_body_overlaps(last,ray->start,.04f))last->active=false;
+        else ray->deflected_by=0;
+    }
     while(scene_bodies(ray->start,ray->direction,limit,targets,target_count,&impact,&slot)){
         // A shot capsule can extend through cover even when its actor is
         // completely behind it. Check the space from the hit to the axis.
@@ -269,7 +282,7 @@ static bool cast_body(RayPath *ray,float limit){
         Hit obstruction;int prop;
         if(distance<=.001f || !campaign_ray_projectile(ray->room,impact.point,
                 along((Point){0},inward,1.f/distance),distance,ray->large,&obstruction,&prop)){
-            ray->hit=impact;ray->actor=target_ids[slot];return true;
+            ray->hit=impact;ray->actor=target_ids[slot];ray->deflected_by=slot+1;return true;
         }
         targets[slot].active=false;
     }
@@ -322,6 +335,7 @@ static bool target_ray(Point eye,Point target,float range,Point *dir,float *dist
 }
 // The first segment is in the room from which we trace the aperture.
 static bool clear_segment(unsigned room,Point start,Point dir,float distance,int target_prop,bool blast){
+    if(!blast && target_prop<0)return !campaign_sight_blocked(room,start,dir,distance);
     Hit hit;int prop;
     bool blocked=blast?campaign_ray_blast(room,start,dir,distance,&hit,&prop):
                        campaign_ray_projectile(room,start,dir,distance,false,&hit,&prop);
@@ -486,6 +500,30 @@ static void emission_axes(Point forward,Point *right,Point *up){
     *right=horizontal>.00001f?(Point){forward.z/horizontal,0,-forward.x/horizontal}:(Point){1,0,0};
     *up=(Point){forward.y*right->z,forward.z*right->x-forward.x*right->z,-forward.y*right->x};
 }
+static Point spread_direction(Point d,Point right,Point up,float angle,float radius){
+    float axis_length=length(d);
+    if(axis_length>.00001f)emission_axes(along((Point){0},d,1.f/axis_length),&right,&up);
+    d=along(along(d,right,cosf(angle)*radius),up,sinf(angle)*radius);
+    return along((Point){0},d,1.f/fmaxf(.00001f,length(d)));
+}
+// Cosmetic variation must not advance the random sequence for AI or gunfire.
+static float case_random(void){
+    case_seed=case_seed*1664525u+1013904223u;
+    return (case_seed>>8)*(1.f/16777216.f);
+}
+bool combat_eject_case(Projectile *p,const char *name,int side,float yaw){
+    int id=projectile_id(name);
+    if(id<0 || !visuals || strncmp(name,"case_",5) || p->owner>=director.count)return false;
+    const Visual *v=visuals+id;
+    float sn=sinf(yaw),cs=cosf(yaw);
+    Point right={cs,0,-sn},up={0,1,0},front={sn,0,cs};
+    Point d=along(along(along((Point){0},front,v->direction.z),right,side*v->direction.x),up,v->direction.y);
+    float angle=6.2831853f*case_random(),radius=v->accuracy/2500.f*sqrtf(case_random());
+    float speed=types[id].speed*(1+v->scatter*(2*case_random()-1));
+    p->velocity=along((Point){0},spread_direction(d,right,up,angle,radius),speed);
+    p->type=id;p->active=true;p->resting=false;
+    return true;
+}
 bool combat_launch(const char *name,unsigned owner,unsigned room,Point origin,Point forward) {
     return launch_projectile(name,owner,room,origin,forward,NULL,NULL);
 }
@@ -525,11 +563,8 @@ static bool launch_projectile(const char *name,unsigned owner,unsigned room,Poin
             Point right,up;emission_axes(forward,&right,&up);
             Point d=axes?along(along(along((Point){0},axes[0],v->direction.x),axes[1],v->direction.y),axes[2],v->direction.z):
                 along(along(along((Point){0},forward,v->direction.z),right,v->direction.x),up,v->direction.y);
-            float axis_length=length(d);
-            if(axis_length>.00001f)emission_axes(along((Point){0},d,1.f/axis_length),&right,&up);
             float angle=6.2831853f*rand()/(float)RAND_MAX,r=v->accuracy/2500.f*sqrtf(rand()/(float)RAND_MAX);
-            d=along(along(d,right,cosf(angle)*r),up,sinf(angle)*r);
-            forward=along((Point){0},d,1.f/fmaxf(.00001f,length(d)));
+            forward=spread_direction(d,right,up,angle,r);
         }
 
     }
@@ -540,6 +575,7 @@ static bool launch_projectile(const char *name,unsigned owner,unsigned room,Poin
         float speed=types[id].speed;
         if(v && v->scatter>0)speed*=1+v->scatter*(2.f*rand()/(float)RAND_MAX-1);
         just_emitted[i]=previous && owner && director.controls;
+        deflected_by[i]=0;
         resting_support[i].prop=-1;resting_velocity[i]=(Point){0};
         campaign_projectiles[i]=(Projectile){.position=origin,.velocity=along((Point){0},forward,speed),
             .owner=owner,.room=room,.type=id,.active=true};
@@ -656,6 +692,18 @@ static void release_drop(unsigned i){
     p->dropped=p->resting=false;p->velocity=resting_velocity[i];
     resting_support[i].prop=-1;
 }
+bool combat_supported(const Projectile *p){
+    return campaign_projectile_supported(p->room,p->position,contacts && !contacts[p->type].small);
+}
+void combat_restore_supports(void){
+    // Platform contacts aren't serialized. A saved resting flag alone is
+    // insufficient if a platform has already left the pickup behind.
+    for(unsigned i=0;i<PROJECTILE_LIMIT;i++){
+        const Projectile *p=campaign_projectiles+i;
+        if(p->active && p->resting && !p->exploding && !combat_supported(p))
+            release_drop(i);
+    }
+}
 void combat_capture_supports(void){
     for(unsigned i=0;i<PROJECTILE_LIMIT;i++){
         const Projectile *p=campaign_projectiles+i;
@@ -663,10 +711,8 @@ void combat_capture_supports(void){
         resting_support[i]=(PlatformContact){.prop=-1};
         if(!p->active || !p->resting || p->exploding)continue;
         resting_support[i]=campaign_actor_support(p->room,p->position);
-        if(previous>=0 && resting_support[i].prop<0){
-            Point from=p->position;from.y+=.15f;Hit floor;int prop;
-            if(!campaign_floor_trace(p->room,from,.30f,&floor,&prop) || floor.normal.y<=.62f)release_drop(i);
-        }
+        if(previous>=0 && resting_support[i].prop<0 && !combat_supported(p))
+            release_drop(i);
     }
 }
 void combat_ride_supports(float dt){
@@ -683,6 +729,32 @@ void combat_ride_supports(float dt){
             resting_velocity[i]=campaign_transform(&exit,resting_velocity[i],true);
         }
     }
+}
+static void rebound(Projectile *p,Point normal,float speed,bool ground_only){
+    const Visual *v=visuals?visuals+p->type:NULL;
+    const ContactRule *contact=contacts?contacts+p->type:NULL;
+    float dot=p->velocity.x*normal.x+p->velocity.y*normal.y+p->velocity.z*normal.z;
+    p->velocity=along((Point){0},along(p->velocity,normal,-2*dot),v?v->bounce:.42f);
+    bool exhausted=(v && v->bounce==0) || (contact?speed<=contact->min_speed:length(p->velocity)<1.1f);
+    if(exhausted && (!ground_only || normal.y>.5f)){
+        p->velocity=(Point){0};p->resting=true;
+    }
+}
+void combat_tick_case(Projectile *p,float dt,bool silent){
+    if(!p->active || p->resting || dt<=0)return;
+    p->velocity.y-=game_gravity()*types[p->type].gravity*dt;
+    float speed=length(p->velocity);
+    if(speed<.00001f)return;
+    RayPath ray={.room=p->room,.start=p->position,.direction=along((Point){0},p->velocity,1/speed),
+        .large=!contacts || !contacts[p->type].small,.geometry_only=true};
+    bool struck=cast_path(&ray,speed*dt,p->owner,0,false);
+    p->room=ray.room;p->position=ray.hit.point;
+    p->velocity=along((Point){0},ray.direction,speed);
+    if(!struck)return;
+    p->position=along(p->position,ray.hit.normal,.012f);
+    // A slow impact against a wall can still slide down to the deck.
+    rebound(p,ray.hit.normal,speed,true);
+    if(!silent)phase_events(p,p->resting?2:1,-1,0,ray.direction,&ray.hit,NULL);
 }
 static void tick_projectiles(float dt,Effects *effects,bool settling) {
     for(unsigned i=0;i<PROJECTILE_LIMIT;i++) {
@@ -704,12 +776,15 @@ static void tick_projectiles(float dt,Effects *effects,bool settling) {
             p->velocity.y-=game_gravity()*type->gravity*dt;
             float speed=length(p->velocity);
             RayPath ray={.room=p->room,.start=p->position,.direction=along((Point){0},p->velocity,1/fmaxf(.000001f,speed)),
+                .deflected_by=deflected_by[i],
                 .large=contact && !contact->small,.pierced=pierced[i],.geometry_only=settling || (contact?!contact->characters:type->damage<=0),
                 .emitted=p->owner && !(director.def[p->owner].flags&4),.continuing=previous_age>0};
             // Report the actual flight, including free travel before impact.
             // Stationary damage fields, loose pickups and debris do not count.
             bool report=!settling && speed*dt>0 && (type->damage>0 || type->count);
             bool struck=cast_path(&ray,speed*dt,p->owner,type->damage,report);
+            bool lobbed=type->timed && type->gravity>0 && type->damage>0;
+            if(lobbed)deflected_by[i]=ray.deflected_by;
             p->velocity=along((Point){0},ray.direction,speed);p->room=ray.room;
             if(report)director_trajectory(ray.start,ray.hit.point,ray.room,p->owner,ray.continuing);
             if(struck) {
@@ -729,12 +804,13 @@ static void tick_projectiles(float dt,Effects *effects,bool settling) {
                     if(ray.actor<0){contact_hit=ray.hit;explosion_hit=&contact_hit;}
                 }
                 else if(type->drop[0] || type->timed || (v && v->debris)) {
-                    float dot=p->velocity.x*ray.hit.normal.x+p->velocity.y*ray.hit.normal.y+p->velocity.z*ray.hit.normal.z;
-                    p->velocity=along((Point){0},along(p->velocity,ray.hit.normal,-2*dot),v?v->bounce:.42f);
                     bool ground_only=contact?contact->until_ground:type->drop[0]!=0;
-                    bool exhausted=(v && v->bounce==0) || (contact?speed<=contact->min_speed:length(p->velocity)<1.1f);
-                    if(exhausted && (!ground_only || ray.hit.normal.y>.5f)){
-                        p->velocity=(Point){0};p->resting=true;p->dropped=type->drop[0]!=0;
+                    // A grenade's fuse keeps running after a slow deflection.
+                    // Neither a wall nor another actor can support its weight.
+                    rebound(p,ray.hit.normal,speed,ground_only || lobbed);
+                    if(lobbed && ray.actor>=0)p->resting=false;
+                    if(p->resting){
+                        p->dropped=type->drop[0]!=0;
                         if(!settling)phase_events(p,2,-1,0,ray.direction,&ray.hit,effects);
                         if(p->dropped)continue;
                     }else if(!settling)phase_events(p,1,-1,0,ray.direction,&ray.hit,effects);

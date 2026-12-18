@@ -24,7 +24,7 @@ build/host/test-campaign-ballistics: tests/test_campaign_ballistics.c source/nat
 	@mkdir -p build/host
 	$(CC_HOST) $(HOST_FLAGS) tests/test_campaign_ballistics.c source/native/campaign_combat.c source/native/scene.c -lm -o $@
 
-build/host/test-visual-tracks: tests/test_visual_tracks.c source/native/particle_track.h source/native/animation_timing.h source/native/particle_layer.h source/native/weapon_timing.h source/native/comic_panels.h
+build/host/test-visual-tracks: tests/test_visual_tracks.c source/native/lighting.h source/native/particle_track.h source/native/animation_timing.h source/native/particle_layer.h source/native/weapon_timing.h source/native/comic_panels.h
 	@mkdir -p build/host
 	$(CC_HOST) $(HOST_FLAGS) tests/test_visual_tracks.c -lm -o $@
 
@@ -32,7 +32,7 @@ build/host/test-particle-share: tests/test_particle_share.c source/native/partic
 	@mkdir -p build/host
 	$(CC_HOST) $(HOST_FLAGS) tests/test_particle_share.c -lm -o $@
 
-build/host/test-world-depth: tests/test_world_depth.c source/native/world_depth.h
+build/host/test-world-depth: tests/test_world_depth.c source/native/world_depth.h source/native/sampling.h
 	@mkdir -p build/host
 	$(CC_HOST) $(HOST_FLAGS) tests/test_world_depth.c -lm -o $@
 

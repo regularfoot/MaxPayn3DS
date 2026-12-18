@@ -21,7 +21,7 @@ typedef struct {uint16_t target,op,count,args[7];} Message;
 typedef struct {uint16_t parent,reserved;Point forward,up;} Transform;
 typedef struct {uint32_t first;uint16_t count,reserved;} Track;
 typedef struct {float v[12];} Affine;
-typedef struct {Affine local;uint16_t parent,child,sibling,entity;bool active,blocked,panel,invalid_contact,damaging;unsigned stamp;} PropMotion;
+typedef struct {Affine local;uint16_t parent,child,sibling,entity;bool active,blocked,panel,invalid_contact,damaging,lethal;unsigned stamp;} PropMotion;
 static const Affine identity={{1,0,0,0,1,0,0,0,1,0,0,0}};
 static PropMotion motion[CAMPAIGN_PROPS];
 typedef struct {char magic[4];uint32_t entities,events,clips,messages,strings,bytes;} ScriptHeader;
@@ -40,13 +40,15 @@ typedef struct {
     PushDoor *doors;unsigned door_count;
     uint32_t mesh_contacts[CAMPAIGN_PROPS/32];
     uint8_t *contacts;
-    bool *scripted_wakeup,*transition_contacts,*npc_order_contacts;
+    bool *scripted_wakeup,*capsule_contacts,*npc_order_contacts;
     unsigned nonreactive;
     unsigned character_count,trigger_count,use_count;
     uint16_t activator,activator_name,pose_key[16];
     Transform *transform;Track *tracks;Affine *frames;
     unsigned nframes,stamp;uint32_t signature,legacy_delta;
     unsigned depth,delivered;
+    const EntityState *opening_timer;
+    uint16_t opening_clip;
     DirectorAction external;
 } Program;
 _Static_assert(sizeof(EntityDef)==48 && sizeof(Event)==12 && sizeof(AnimationClip)==104 && sizeof(Message)==20,"Script record layout");
@@ -125,6 +127,9 @@ static bool is_moving_panel(const EntityDef *entity){
     return false;
 }
 
+bool director_lethal_contact(unsigned prop){
+    return prop<CAMPAIGN_PROPS && motion[prop].lethal;
+}
 bool director_camera_overlay(unsigned prop){
     if(prop>=CAMPAIGN_PROPS || director.camera>=director.count)return false;
     unsigned id=motion[prop].entity;
@@ -156,7 +161,7 @@ void director_close(void) {
     free(prog.text_slots);free(prog.by_name);free(director.state);free(director.requires_combat_target);free(prog.scripted_wakeup);
     free_combatants();
     free(prog.doors);free(prog.characters);free(prog.contact_triggers);free(prog.contacts);free(prog.use_triggers);free(prog.pose_started);
-    free(prog.trajectory_triggers);free(prog.transition_contacts);free(prog.npc_order_contacts);
+    free(prog.trajectory_triggers);free(prog.capsule_contacts);free(prog.npc_order_contacts);
     free(prog.transform);free(prog.tracks);free(prog.frames);
     director=(Director){0};prog=(Program){0};
 }
@@ -187,7 +192,38 @@ static unsigned push_leaf(const EntityDef *d){
     }
     return DIRECTOR_NONE;
 }
+// A player-only door sensor can be mounted on the leaf or placed next
+// to it in the room. A remote control for a different room isn't a push.
+static bool player_door_sensor(unsigned id){
+    const EntityDef *d=prog.def+id;
+    if(d->trigger!=1)return false;
+    unsigned leaf=push_leaf(d);
+    return leaf<director.count && (prog.def[leaf].room==d->room ||
+           (prog.transform && prog.transform[id].parent==leaf));
+}
 static bool truth(const char *s) {return !strcmp(s,"true") || atoi(s)!=0;}
+// A door may be armed by a separate player sensor at head height. Only
+// include a relay co-located with the actual push sensor on this side.
+// Enabling a distant door as part of a cutscene is not a physical push.
+static bool arms_push_sensor(const EntityDef *d,unsigned activate){
+    for(unsigned i=d->first_event;i<d->first_event+d->events;i++){
+        const Event *e=prog.events+i;
+        if(e->type!=EV_ENTITY || e->key!=activate)continue;
+        for(unsigned j=e->first;j<e->first+e->count;j++){
+            const Message *m=prog.messages+j;
+            if(!m->count || strcmp(director_text(m->op),"t_enable") || !truth(director_text(m->args[0])))continue;
+            unsigned id=prog.by_name[m->target];
+            if(id>=director.count)continue;
+            const EntityDef *sensor=prog.def+id;
+            if(sensor->room!=d->room || sensor->trigger!=3)continue;
+            float dx=d->position.x-sensor->position.x,dz=d->position.z-sensor->position.z;
+            float reach=d->radius+sensor->radius;
+            if(dx*dx+dz*dz<=reach*reach && fabsf(d->position.y-sensor->position.y)<1.65f &&
+               push_leaf(sensor)!=DIRECTOR_NONE)return true;
+        }
+    }
+    return false;
+}
 static uint16_t lookup(uint16_t id);
 bool director_item_preview(unsigned item){
     if(item>=director.count || !(prog.def[item].flags&2) || director.state[item].enabled)return false;
@@ -439,6 +475,8 @@ bool director_open(const char *stage,DirectorAction action,FILE *journal) {
             bool invalid_contact=prop_event(&d,invalid_move_key);
             motion[d.prop]=(PropMotion){.local=identity,.entity=i,.panel=is_moving_panel(&d),
                 .invalid_contact=invalid_contact,.damaging=invalid_contact && damaging_event(&d,invalid_move_key,false),
+                .lethal=(invalid_contact && damaging_event(&d,invalid_move_key,true)) ||
+                        (prop_event(&d,contact_key) && damaging_event(&d,contact_key,true)),
                 .parent=parent==DIRECTOR_NONE?DIRECTOR_NONE:prog.def[parent].prop,
                 .child=DIRECTOR_NONE,.sibling=DIRECTOR_NONE};
         }
@@ -470,8 +508,8 @@ bool director_open(const char *stage,DirectorAction action,FILE *journal) {
     }
     prog.doors=calloc(prog.trigger_count+1,sizeof(*prog.doors));
     prog.npc_order_contacts=calloc(h->entities,sizeof(*prog.npc_order_contacts));
-    prog.transition_contacts=calloc(h->entities,sizeof(*prog.transition_contacts));
-    if(!prog.doors || !prog.use_triggers || !prog.characters || !prog.contact_triggers || !prog.contacts || !prog.transition_contacts || !prog.npc_order_contacts) goto fail;
+    prog.capsule_contacts=calloc(h->entities,sizeof(*prog.capsule_contacts));
+    if(!prog.doors || !prog.use_triggers || !prog.characters || !prog.contact_triggers || !prog.contacts || !prog.capsule_contacts || !prog.npc_order_contacts) goto fail;
     for(unsigned i=0;i<h->strings;i++){
         if(prog.by_name[i]!=DIRECTOR_NONE)continue;
         char *name=prog.strings+prog.offsets[i],*ext=strrchr(name,'.');
@@ -486,17 +524,19 @@ bool director_open(const char *stage,DirectorAction action,FILE *journal) {
     unsigned c=0,t=0,u=0,v=0;
     unsigned activate=text_id("t_activate");
     for(unsigned i=0;i<h->entities;i++) {
-        // Only extend sensors too small to reach the standing torso from the
-        // floor. Already reachable exit spheres retain their existing timing.
-        if((prog.def[i].trigger==1 || prog.def[i].trigger==3) && prog.def[i].radius+.38f<.9f)
-            prog.transition_contacts[i]=!damaging_event(prog.def+i,activate,false) &&
-                transition_event(i,EV_ENTITY,activate,0);
+        // Restrict full-height contact to small, non-damaging sensors on
+        // doors and level exits. Leave trap and combat timings alone.
+        const EntityDef *d=prog.def+i;
+        bool small=(d->trigger==1 || d->trigger==3) && d->radius+.38f<.9f &&
+                   !damaging_event(d,activate,false);
+        if(small)prog.capsule_contacts[i]=transition_event(i,EV_ENTITY,activate,0) ||
+            player_door_sensor(i) || arms_push_sensor(d,activate);
         if(prog.def[i].trigger==3)prog.npc_order_contacts[i]=orders_entering_npc(i,activate);
         if(prog.def[i].flags&4) prog.characters[c++]=i;
         if(prog.def[i].trigger==0)prog.use_triggers[u++]=i;
         if(prog.def[i].trigger==2)prog.trajectory_triggers[v++]=i;
         if(prog.def[i].trigger==3 || prop_event(prog.def+i,contact_key)) {
-            if(prog.def[i].trigger==3 && prog.def[i].radius<=.15f){
+            if(small && d->trigger==3){
                 unsigned leaf=push_leaf(prog.def+i);
                 if(leaf!=DIRECTOR_NONE)prog.doors[prog.door_count++]=(PushDoor){i,leaf};
             }
@@ -522,17 +562,18 @@ static uint16_t lookup(uint16_t id) {
 }
 unsigned director_find(const char *name){return lookup(text_id(name));}
 static void dispatch(unsigned id,enum EventType type,uint16_t key);
-static void activate_character(unsigned id,bool forced){
+static bool activate_character(unsigned id,bool forced){
     EntityState *e=director.state+id;
     // An outside script wakes this character by changing its AI. Sharing the
     // player's room or seeing through a doorway must not run OnActivate early.
     if(!forced && prog.scripted_wakeup && prog.scripted_wakeup[id] &&
-       e->ai==prog.nonreactive && e->aim>=director.count)return;
+       e->ai==prog.nonreactive && e->aim>=director.count)return false;
     if(!e->activated && !e->dead && e->enabled && (director.def[id].flags&4) && !director_needs_target(id)){
-        e->activated=true;dispatch(id,EV_ACTIVATE,0);
+        e->activated=true;dispatch(id,EV_ACTIVATE,0);return true;
     }
+    return false;
 }
-void director_activate_character(unsigned id){activate_character(id,false);}
+bool director_activate_character(unsigned id){return activate_character(id,false);}
 static void select_pose(unsigned id,bool restart) {
     EntityState *e=director.state+id;
     if(e->dead)return;
@@ -653,7 +694,9 @@ static void execute(const Message *m,unsigned owner) {
     else if(!strcmp(op,"s_loadlastsavedgame")) director.reload=true;
     else if(!strcmp(op,"gm_sendendofgamemessages")) director.finished=true;
     else if(!strcmp(op,"gm_setplayercontrolledslowmotion")) director.player_slow=on;
-    else if(!strcmp(op,"gm_setplayercontrols")) director.controls=on;
+    else if(!strcmp(op,"gm_setplayercontrols")) {
+        prog.opening_timer=NULL;director.controls=on;
+    }
     else if(!strcmp(op,"gm_enablewidescreen")) director.widescreen=on;
     else if(!strcmp(op,"gm_changeglobalgamespeed")) {
         director.speed_target=fmaxf(.02f,fminf(amount,4));director.speed_remaining=fmaxf(0,strtof(args[1],NULL));
@@ -680,15 +723,14 @@ static void execute(const Message *m,unsigned owner) {
         const EntityDef *d=prog.def+target;
         CampaignProp *prop=d->prop==DIRECTOR_NONE?NULL:&campaign_props[d->prop];
         if(!strcmp(op,"fsm_send")) dispatch(target,EV_SEND,arg0);
-        else if(!strcmp(op,"fsm_switch")) {
-            if(st->state!=arg0){st->state=arg0;dispatch(target,EV_SWITCH,arg0);}
-        } else if(!strcmp(op,"fsm_randomize")) {
+        else if(!strcmp(op,"fsm_switch")) dispatch(target,EV_SWITCH,arg0);
+        else if(!strcmp(op,"fsm_randomize")) {
             unsigned n=0;uint16_t choice=DIRECTOR_NONE;
             for(unsigned i=d->first_event;i<d->first_event+d->events;i++) {
                 Event e=prog.events[i];
                 if(e.type==EV_SWITCH && !e.count && rand()%++n==0) choice=e.key;
             }
-            if(choice!=DIRECTOR_NONE) {st->state=choice;dispatch(target,EV_SWITCH,choice);}
+            if(choice!=DIRECTOR_NONE)dispatch(target,EV_SWITCH,choice);
         } else if(!strcmp(op,"t_enable")) {st->enabled=on;if(!on) st->inside=false;}
         else if(!strcmp(op,"t_activate")) director_event(target,EV_ENTITY,"t_activate");
         else if(!strcmp(op,"do_hide") && prop) {
@@ -773,7 +815,7 @@ static void execute(const Message *m,unsigned owner) {
     }
     if(prog.external) prog.external(!strcmp(director_text(m->target),"righthandweapon")?owner:target,op,args,m->count);
 }
-static void dispatch(unsigned id,enum EventType type,uint16_t key) {
+static void dispatch_from(unsigned id,enum EventType type,uint16_t key,uint16_t state) {
     if(id>=director.count || key==DIRECTOR_NONE || director.failed) return;
     if(!prog.depth) prog.delivered=0;
     if(prog.depth>=64 || ++prog.delivered>16384){
@@ -783,13 +825,19 @@ static void dispatch(unsigned id,enum EventType type,uint16_t key) {
     }
     ++prog.depth;
     EntityDef *d=prog.def+id;
-    uint16_t state=director.state[id].state;
+    // A switch selects a destination, with conditions on the source state.
+    // One-state objects also run their entry actions. Publish the new state
+    // before nested sends, without overwriting a switch made by a handler.
+    if(type==EV_SWITCH)director.state[id].state=key;
     for(unsigned i=d->first_event;i<d->first_event+d->events;i++) {
         Event event=prog.events[i];
         if(event.type!=type || event.key!=key || (event.condition!=DIRECTOR_NONE && event.condition!=state)) continue;
         for(unsigned j=0;j<event.count && !director.failed;j++) execute(prog.messages+event.first+j,id);
     }
     --prog.depth;
+}
+static void dispatch(unsigned id,enum EventType type,uint16_t key) {
+    if(id<director.count)dispatch_from(id,type,key,director.state[id].state);
 }
 void director_event(unsigned id,enum EventType type,const char *name) {dispatch(id,type,text_id(name));}
 void director_preload_sounds(void (*preload)(const char *group,const char *name)){
@@ -804,9 +852,9 @@ void director_start(void) {
     for(unsigned i=0;i<director.count;i++) {prog.activator=i;dispatch(i,EV_START,0);}
     prog.activator=0;
 }
-// Chapter openings can relay a timer endpoint through FSM_Send before the
-// camera takes control. Match the live event conditions just as dispatch does.
-static bool takes_player_controls(unsigned id,enum EventType type,unsigned key){
+// A black opening can start the camera via a message or the first frame of
+// another animation. Some timers place the player without ever using a camera.
+static bool stages_player(unsigned id,enum EventType type,unsigned key){
     if(id>=director.count)return false;
     const EntityDef *d=director.def+id;
     for(unsigned i=d->first_event;i<d->first_event+d->events;i++){
@@ -818,8 +866,11 @@ static bool takes_player_controls(unsigned id,enum EventType type,unsigned key){
             if(!m->count)continue;
             const char *op=director_text(m->op);
             if(!strcmp(op,"gm_setplayercontrols") && !truth(director_text(m->args[0])))return true;
-            if(type==EV_ARRIVE && !strcmp(op,"fsm_send") &&
-               takes_player_controls(prog.by_name[m->target],EV_SEND,m->args[0]))return true;
+            if(!strcmp(op,"c_teleport") && prog.by_name[m->target]==0 &&
+               prog.by_name[m->args[0]]<director.count)return true;
+            if(type!=EV_ARRIVE)continue;
+            if(!strcmp(op,"fsm_send") && stages_player(prog.by_name[m->target],EV_SEND,m->args[0]))return true;
+            if(!strcmp(op,"do_animate") && stages_player(prog.by_name[m->target],EV_LEAVE,m->args[0]))return true;
         }
     }
     return false;
@@ -830,20 +881,30 @@ void director_hold_opening_controls(void){
         const EntityState *s=director.state+i;
         if(s->clip==DIRECTOR_NONE || s->reverse || s->paused)continue;
         const AnimationClip *clip=prog.clips+s->clip;
-        if(memcmp(clip->start,clip->end,sizeof clip->start) || !takes_player_controls(i,EV_ARRIVE,clip->name))continue;
+        if(memcmp(clip->start,clip->end,sizeof clip->start) || !stages_player(i,EV_ARRIVE,clip->name))continue;
+        prog.opening_timer=s;prog.opening_clip=s->clip;
         director.controls=false;
         return;
     }
 }
-void director_hit(unsigned id,float damage) {
-    if(id>=director.count) return;
+// End the temporary input hold before dispatch, so explicit control changes
+// from the endpoint (including a camera takeover) always get the final say.
+static void release_opening_timer(const EntityState *s){
+    if(prog.opening_timer==s){
+        prog.opening_timer=NULL;director.controls=true;
+    }
+}
+static void hit_from(unsigned id,float damage,uint16_t state) {
     EntityState *e=director.state+id;
     if(e->dead || e->invulnerable) return;
     director_set_health(id,fmaxf((e->immortal || (!id && director.dodge_immortal))?.01f:0,e->hp-damage));
     if(e->hp>0)return;
     e->dead=true;e->idle=0;e->custom_pose=0;e->pose_seconds=0;
-    if(prog.def[id].prop!=DIRECTOR_NONE) director_event(id,EV_ENTITY,"do_ondeath");
+    if(prog.def[id].prop!=DIRECTOR_NONE)dispatch_from(id,EV_ENTITY,text_id("do_ondeath"),state);
     if(prog.def[id].flags&4) dispatch(id,EV_DEATH,0);
+}
+void director_hit(unsigned id,float damage) {
+    if(id<director.count)hit_from(id,damage,director.state[id].state);
 }
 static Point apply_transform(const float m[12],Point p,bool translate) {
     return (Point){m[0]*p.x+m[3]*p.y+m[6]*p.z+(translate?m[9]:0),
@@ -868,6 +929,22 @@ bool director_emitter_prop(unsigned entity,unsigned prop){
     // Do not ignore higher ancestors: e.g. a bottle attached to a train must
     // still collide with that train's floor and walls after leaving the bottle.
     return source==prop;
+}
+void director_support_item(unsigned item,unsigned prop){
+    if(item>=director.count || !(prog.def[item].flags&2) || prop>=CAMPAIGN_PROPS ||
+       !prog.transform || prog.transform[item].parent!=DIRECTOR_NONE)return;
+    unsigned owner=motion[prop].entity;
+    if(owner>=director.count || prog.def[owner].prop!=prop ||
+       prog.def[owner].room!=prog.def[item].room)return;
+    const char *name=director_text(prog.def[item].name),*base=director_text(prog.def[owner].name);
+    size_t n=strlen(base);
+    if(n && !strncmp(name,base,n) && name[n]==':' && name[n+1]==':')
+        prog.transform[item].parent=owner;
+}
+bool director_item_near(unsigned item,Point feet){
+    if(item>=director.count || !(prog.def[item].flags&2) || !director.state[item].enabled)return false;
+    Point p;director_pose(item,&p,NULL,NULL);
+    return fabsf(feet.y-p.y)<1.8f && hypotf(feet.x-p.x,feet.z-p.z)<prog.def[item].radius+.15f;
 }
 void director_pose(unsigned id,Point *position,Point *forward,Point *up) {
     const EntityState *e=director.state+id;
@@ -1029,6 +1106,8 @@ static bool prop_motion_blocked(unsigned prop,unsigned room,Affine candidate){
     return motion_collides(prop,room,candidate,m->invalid_contact?16:0,m->damaging);
 }
 void director_tick(float dt) {
+    if(prog.opening_timer && (prog.opening_timer->clip!=prog.opening_clip || prog.opening_timer->reverse))
+        release_opening_timer(prog.opening_timer);
     for(unsigned i=0;i<director.count;i++) {
         EntityState *s=director.state+i;
         if(s->custom_pose)pose_tick(i,dt);
@@ -1078,6 +1157,7 @@ void director_tick(float dt) {
         for(unsigned j=0;j<12;j++)if(fabsf(candidate.v[j]-identity.v[j])>.00001f)m->active=true;
         if(playing && (s->reverse?s->time<=0:s->time>=clip->seconds)) {
             bool reverse=s->reverse;s->clip=DIRECTOR_NONE;
+            release_opening_timer(s);
             dispatch(i,reverse?EV_RETURN:EV_ARRIVE,clip->name);
         }
     }
@@ -1102,6 +1182,9 @@ static unsigned nearest_switch(Point center,unsigned room){
     return nearest;
 }
 bool director_player(Player *p,unsigned room,bool use) {
+    return director_player_move(p,room,use,-1);
+}
+bool director_player_move(Player *p,unsigned room,bool use,int panel) {
     prog.activator=0;director.can_use=false;
     EntityState *player=director.state;player->position=p->position;player->room=room;player->yaw=p->yaw;
     Point center=p->position;center.y+=.9f;
@@ -1117,7 +1200,9 @@ bool director_player(Player *p,unsigned room,bool use) {
             continue;
         }
         if(mesh_contact) {
-            bool inside=campaign_bounds_character(d->prop,contact,p->crouched?.95f:1.65f) ||
+            // A window on the far side of the portal can reject the step
+            // before Max's local collision mesh ever touches its triangles.
+            bool inside=d->prop==panel || campaign_bounds_character(d->prop,contact,p->crouched?.95f:1.65f) ||
                 (mesh_touch && mesh_touch(d->prop));
             if(inside && !e->inside) director_event(i,EV_ENTITY,"do_charactercollides");
             e->inside=inside;
@@ -1135,16 +1220,17 @@ bool director_player(Player *p,unsigned room,bool use) {
         Point body=contact;if(p->crouched)body.y-=.425f;
         bool inside=d->trigger==0?horizontal<=d->radius+1.1f && fabsf(y)<d->radius+1.0f:
             trigger_contact(body,pos,d->radius);
-        if(!inside && prog.transition_contacts[i])
+        if(!inside && prog.capsule_contacts[i])
             inside=trigger_capsule(body,p->crouched?.95f:1.65f,.38f,pos,d->radius);
         bool facing=x*sinf(p->yaw)+z*cosf(p->yaw)>horizontal*.68f;
-        if(d->trigger==3 && d->radius<=.15f && horizontal<2 && fabsf(y)<1.5f){
+        if(d->trigger==3 && d->radius+.38f<.9f && horizontal<2 && fabsf(y)<1.5f){
             for(unsigned j=0;j<prog.door_count;j++){
                 if(prog.doors[j].sensor!=i)continue;
                 unsigned leaf=prog.doors[j].leaf;
                 float height=p->crouched?.95f:1.65f;
-                inside=(inside || trigger_capsule(body,height,.46f,pos,d->radius) ||
-                        (same && touches_leaf(room,leaf,center,height))) &&
+                float radius=d->radius<=.15f?.46f:.38f;
+                inside=(inside || trigger_capsule(body,height,radius,pos,d->radius) ||
+                        prog.def[leaf].prop==panel || (same && touches_leaf(room,leaf,center,height))) &&
                        nearest_door_side(i,leaf,room,center,horizontal);
                 break;
             }
@@ -1202,7 +1288,12 @@ void director_character_contacts(void) {
     prog.activator=0;
 }
 static void bullet_prop(unsigned id,float damage){
-    director_event(id,EV_ENTITY,"do_bulletcollides");director_hit(id,damage);
+    // Both handlers belong to the same impact. A mine can switch to
+    // "exploded" in BulletCollides, yet still have a door or guard action
+    // in the OnDeath branch for "active". Nested sends see the new state.
+    uint16_t state=director.state[id].state;
+    director_event(id,EV_ENTITY,"do_bulletcollides");
+    hit_from(id,damage,state);
 }
 void director_pierce_prop(unsigned prop,unsigned owner,float damage){
     if(prop>=CAMPAIGN_PROPS)return;

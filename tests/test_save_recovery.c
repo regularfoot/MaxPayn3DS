@@ -18,7 +18,9 @@ static void check_slot_recovery(unsigned slot){
     char first[64],second[64];
     path(first,slot,0);path(second,slot,1);
     assert(save_write(slot,"p1_l1-1","first",1,"one",4));
+    assert(save_menu_info(slot,&h) && h.signature==1);
     assert(save_write(slot,"p3_l3-3","second",2,"two",4));
+    assert(save_menu_info(slot,&h) && h.signature==2);
     assert(!save_write(slot,"","bad",3,"bad",4));
     assert(!save_write(slot,"../bad","bad",3,"bad",4));
     assert(!save_write(slot,"p1_l1-1","bad",3,NULL,4));
@@ -27,9 +29,11 @@ static void check_slot_recovery(unsigned slot){
     assert(f && !fseek(f,sizeof h,SEEK_SET) && fputc('!',f)!=EOF && !fclose(f));
     assert(save_info(slot,&h) && h.signature==2);
     assert(save_loadable_info(slot,&h) && h.signature==1 && !strcmp(h.room,"first"));
+    assert(save_menu_info(slot,&h) && h.signature==1);
     fail_sync=true;
     assert(!save_write(slot,"p3_l5-1","failed",3,"bad",4));
     fail_sync=false;
+    assert(save_menu_info(slot,&h) && h.signature==1);
     assert(save_latest(0)==(int)slot);
     save_begin_run();
     assert(save_latest(0)==-1 && save_loadable_info(slot,&h) && h.signature==1);

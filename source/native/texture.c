@@ -1,6 +1,6 @@
 #include "texture.h"
+#include "lighting.h"
 #include "pose_bank.h"
-#include "ui.h"
 #include <3ds.h>
 #include <stdint.h>
 #include <string.h>
@@ -21,8 +21,9 @@ static bool valid_size(unsigned size) {
     return size>=8 && size<=1024 && !(size&(size-1));
 }
 
+static bool enhanced_console(void);
 static struct {u32 base,size,used;} detail;
-static bool read_texture(FILE *file,C3D_Tex *tex,unsigned limit,bool require_limit,bool clothing,size_t upgrade_bytes) {
+static bool read_texture(FILE *file,C3D_Tex *tex,unsigned limit,bool require_limit,bool clothing,size_t upgrade_bytes,bool relight) {
     TextureHeader h;
     if (fread(&h,sizeof h,1,file)!=1 || !valid_size(h.width) || !valid_size(h.height) ||
         (h.format!=GPU_RGBA8 && h.format!=GPU_RGB8 && h.format!=GPU_RGB565 && h.format!=GPU_RGBA4) || h.clamp>1 || h.reserved ||
@@ -63,10 +64,17 @@ static bool read_texture(FILE *file,C3D_Tex *tex,unsigned limit,bool require_lim
         return false;
     }
     if(pooled)detail.used+=(bytes+127)&~127u;
+    if(relight && h.format==GPU_RGB8){
+        // All mip levels are contiguous. Transform once, before the GPU flush.
+        static uint8_t curve[256];
+        if(!curve[255])for(unsigned i=0;i<256;i++)curve[i]=light_channel(i);
+        uint8_t *p=tex->data;
+        for(unsigned i=0;i<bytes;i++)p[i]=curve[p[i]];
+    }
     C3D_TexFlush(tex);
     C3D_TexSetFilter(tex,GPU_LINEAR,GPU_LINEAR);
     C3D_TexSetFilterMipmap(tex,GPU_LINEAR);
-    if(clothing && graphics_mode!=GRAPHICS_PERFORMANCE && tex->fmt==GPU_RGB565 && tex->maxLevel)
+    if(clothing && enhanced_console() && tex->fmt==GPU_RGB565 && tex->maxLevel)
         C3D_TexSetLodBias(tex,-.25f);
     GPU_TEXTURE_WRAP_PARAM wrap=h.clamp?GPU_CLAMP_TO_EDGE:GPU_REPEAT;
     C3D_TexSetWrap(tex,wrap,wrap);
@@ -79,13 +87,13 @@ static bool enhanced_console(void){
     return enhanced;
 }
 bool native_texture_read(FILE *file,C3D_Tex *tex){
-    return read_texture(file,tex,enhanced_console()?1024:128,true,false,0);
+    return read_texture(file,tex,enhanced_console()?1024:128,true,false,0,false);
 }
 bool native_texture_read_skin(FILE *file,C3D_Tex *tex){
-    return read_texture(file,tex,enhanced_console()?512:256,true,true,0);
+    return read_texture(file,tex,enhanced_console()?512:256,true,true,0,false);
 }
-bool native_texture_read_limit(FILE *file,C3D_Tex *tex,unsigned limit){
-    return read_texture(file,tex,limit,false,false,0);
+bool native_texture_read_limit(FILE *file,C3D_Tex *tex,unsigned limit,bool relight){
+    return read_texture(file,tex,limit,false,false,0,relight);
 }
 
 // One optional, page-aligned linear mapping per enhanced stage. It never
@@ -115,10 +123,10 @@ bool native_texture_upgrade(FILE *file,C3D_Tex *tex,size_t bytes){
     const unsigned reserve=3u<<20,eye_reserve=1536u<<10;
     if(bytes<=sizeof(TextureHeader) || bytes>(2u<<20))return false;
     if(bytes<=detail.size-detail.used || linearSpaceFree()>=reserve+bytes)
-        return read_texture(file,tex,1024,true,false,bytes);
+        return read_texture(file,tex,1024,true,false,bytes,false);
     if(linearSpaceFree()<bytes+(1u<<20) || vramSpaceFree()<eye_reserve+bytes)return false;
     C3D_Tex staging;
-    if(!read_texture(file,&staging,1024,true,false,bytes))return false;
+    if(!read_texture(file,&staging,1024,true,false,bytes,false))return false;
     C3D_TexInitParams params={.width=staging.width,.height=staging.height,.format=staging.fmt,
         .maxLevel=staging.maxLevel,.type=GPU_TEX_2D,.onVram=true};
     bool ok=C3D_TexInitWithParams(tex,NULL,params);

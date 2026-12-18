@@ -86,13 +86,17 @@ bool portal_floor_rim(const Point *vertices,unsigned count,Point n,Point from,Po
     float t=fminf(1,-before/travel),x=from.x+t*d.x,z=from.z+t*d.z;
     // The supporting toe can be on a sloping slab even when the centre
     // passes just outside the aperture. Use the capsule footprint at crossing.
+    if(!portal_near_floor_edge(vertices,count,x,z))return false;
+    *fraction=t;return true;
+}
+bool portal_near_floor_edge(const Point *vertices,unsigned count,float x,float z){
     for(unsigned j=0,k=count-1;j<count;k=j++){
         Point u=vertices[k],v=vertices[j];
         float ex=v.x-u.x,ez=v.z-u.z,length=ex*ex+ez*ez;
         if(length<.000001f)continue;
         float q=fminf(1,fmaxf(0,((x-u.x)*ex+(z-u.z)*ez)/length));
         float dx=x-u.x-q*ex,dz=z-u.z-q*ez;
-        if(dx*dx+dz*dz<=.22f*.22f){*fraction=t;return true;}
+        if(dx*dx+dz*dz<=.22f*.22f)return true;
     }
     return false;
 }

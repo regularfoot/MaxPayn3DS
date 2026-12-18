@@ -4,6 +4,7 @@
 Director director;
 FILE *campaign_file(const char *name){(void)name;return NULL;}
 static unsigned obstruction;
+bool scene_trace(Point p,Point dir,float length,Hit *hit){(void)p;(void)dir;(void)length;(void)hit;return false;}
 void room_move(Player *p,float x,float z){
     float next=p->position.x+x;
     bool wall=obstruction && fmaxf(next,p->position.x)>.8f && fminf(next,p->position.x)<1.6f &&
@@ -93,6 +94,29 @@ int main(void){
     assert(!campaign_nav_recover_below_room(&from,0) && from.y==-1);
     from=(Point){1.1f,-40.f,0};
     assert(!campaign_nav_recover_below_room(&from,2));
+    // The target is visible over a low wall. Once the direct capsule hits
+    // the wall, the first node takes the escort back and sideways. A new
+    // line of sight each tick must not undo the preceding detour step.
+    nodes[1].pos=(Point){0,1,.5f};nodes[2].pos=(Point){2.4f,1,.5f};
+    obstruction=1;room=0;a=(NavAgent){0};
+    Player escort={0};target=(Point){3,0,0};
+    bool took_route=false;
+    for(unsigned i=0;i<80;i++){
+        Point start=escort.position;
+        float distance=hypotf(target.x-start.x,target.z-start.z);
+        if(distance<=.12f)break;
+        if(!campaign_nav_direct(&a,&escort,target,distance,.125f,1.55f,true)){
+            campaign_nav_step(&a,&escort.position,&room,target,0,1.f/30,.125f,0,&escort.yaw,false);
+            took_route|=a.following;
+        }
+        assert(hypotf(escort.position.x-start.x,escort.position.z-start.z)<=.126f);
+        assert(!(escort.position.x>.8f && escort.position.x<1.6f && escort.position.z<.22f));
+    }
+    assert(took_route && hypotf(target.x-escort.position.x,target.z-escort.position.z)<=.12f);
+    // Active pursuit can still take a clear shortcut to a moving player.
+    a.following=true;target=(Point){4,0,0};
+    assert(campaign_nav_direct(&a,&escort,target,hypotf(4-escort.position.x,escort.position.z),.1f,1.55f,false));
+    assert(!a.following);
     campaign_nav_close();
     // A sampled node is beside a protruding corner. The capsule must walk
     // around it, then continue the original graph; it cannot cross the wall.

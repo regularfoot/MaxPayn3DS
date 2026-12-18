@@ -87,13 +87,14 @@ static struct {
     uint32_t *offset;
     C3D_Tex *textures;
     bool *loaded;
+    bool enhanced;
     uint32_t optional[32],detail_sky;
     Mesh sky;unsigned blend_view;uint32_t beacon_color;
     StageRoom *rooms;
     uint8_t blast_passable[(CAMPAIGN_PROPS+7)/8];
-    PortalView views[1+CAMPAIGN_EXITS+CAMPAIGN_EXITS*CAMPAIGN_EXITS];
+    PortalView views[CAMPAIGN_VIEWS];
     unsigned view_count;
-    uint8_t first_view[128],next_view[1+CAMPAIGN_EXITS+CAMPAIGN_EXITS*CAMPAIGN_EXITS];
+    uint8_t first_view[128],next_view[CAMPAIGN_VIEWS];
     bool prepared,collision_ready;
     RoomInfo info;
     Solid *solids;
@@ -221,6 +222,7 @@ static bool read_blast_occlusion(const char *stage){
 bool campaign_open(const char *stage,bool actor_lights) {
     if(!stage || strspn(stage,"abcdefghijklmnopqrstuvwxyz0123456789_-")!=strlen(stage) || strlen(stage)>31) return false;
     campaign_close();
+    world.enhanced=actor_lights;
     char path[96];
     snprintf(path,sizeof path,"%s.mpc",stage);
     world.file=campaign_file(path);
@@ -387,9 +389,17 @@ static unsigned prop_channels(const CampaignProp *prop){
     unsigned cfg=prop->collision_mask?prop->collision_mask:SCENE_BODY|SCENE_SHOT;
     return (cfg&SCENE_BODY) | ((cfg&SCENE_SHOT)?SCENE_SHOT|SCENE_BIG_SHOT|SCENE_PIERCE:0);
 }
+// Some pits use a character-only collision sheet above the visible floor.
+// Keep it for gameplay contacts, but never rest bodies or loose items on it.
+static bool death_volume(int prop){
+    return prop>=0 && !world.prop_bounds[prop].used && campaign_props[prop].collision_mask==SCENE_BODY &&
+           director_lethal_contact(prop);
+}
 static void update_face_masks(StageRoom *room,const Solid *solid){
+    unsigned flags=(solid->player_overlap?SCENE_PLAYER_OVERLAP:0) | (solid->moved?SCENE_MOVED:0) |
+                   (solid->mask&SCENE_DEATH_VOLUME);
     for(unsigned j=solid->first;j<solid->first+solid->count;j++)
-        room->masks_live[j]=((room->materials[j]>>4)&solid->mask) | (solid->player_overlap?SCENE_PLAYER_OVERLAP:0);
+        room->masks_live[j]=((room->materials[j]>>4)&solid->mask) | flags;
 }
 static bool join_guest_collision(void);
 bool campaign_collision(void) {
@@ -401,11 +411,13 @@ bool campaign_collision(void) {
         Solid *s=&world.solids[i];
         CampaignProp *p=s->prop<0?NULL:&campaign_props[s->prop];
         unsigned mask=prop_channels(p);
-        if(s->mask!=mask){
-            s->mask=mask;update_face_masks(&world.rooms[world.current],s);
+        if(mask==SCENE_BODY && death_volume(s->prop))mask|=SCENE_DEATH_VOLUME;
+        bool moved=p && p->moved,changed=s->moved!=moved;
+        if(s->mask!=mask || changed){
+            s->moved=moved;
+            s->mask=mask;update_face_masks(room,s);
         }
-        if(!p || (s->moved==p->moved &&
-           (!p->moved || !memcmp(s->matrix,p->matrix,sizeof s->matrix))))continue;
+        if(!changed && (!moved || !memcmp(s->matrix,p->matrix,sizeof s->matrix)))continue;
         if(!p->moved) memcpy(world.collision+s->first,s->original,s->count*sizeof(Triangle));
         else {
             const float *m=p->matrix;
@@ -425,7 +437,6 @@ bool campaign_collision(void) {
             }
         }
         s->displaced=true;world.rooms[world.current].check_player=true;
-        s->moved=p->moved;
         if(s->moved)memcpy(s->matrix,p->matrix,sizeof s->matrix);
         scene_refit(s->first,s->count);
     }
@@ -634,10 +645,26 @@ bool campaign_collision_relevant(unsigned prop){
     for(unsigned i=0;i<r->info.exits;i++)if(r->openings[i].exit.room==home)return true;
     return false;
 }
+static bool bounds_overlap(Point lo,Point hi,const float *m,Point lower,Point upper);
+static bool nearby_support(Point feet,float reach){
+    // Standing on static ground can't carry the actor. Only skip the trace
+    // when no carrier can intersect it. Use the same transforms as the live
+    // collision buffer, including the frame just before a motion starts.
+    if(world.guest_count)return true;
+    Point lo={feet.x-.005f,feet.y-reach-.005f,feet.z-.005f};
+    Point hi={feet.x+.005f,feet.y+reach+.005f,feet.z+.005f};
+    for(unsigned i=0;i<world.info.solids;i++){
+        const Solid *s=world.solids+i;
+        if(s->prop<0 || !(s->mask&SCENE_BODY) || (s->mask&SCENE_DEATH_VOLUME))continue;
+        if(bounds_overlap(s->lo,s->hi,s->moved?s->matrix:NULL,lo,hi))return true;
+    }
+    return false;
+}
 static PlatformContact standing_on(Point feet,float reach) {
+    if(!nearby_support(feet,reach))return campaign_platform_contact(-1,feet);
     Hit floor;
     Point from=feet;from.y+=reach;
-    int prop=scene_floor_trace(from,2*reach,&floor)?campaign_hit_prop(floor.face):-1;
+    int prop=scene_support_trace(from,2*reach,&floor)?campaign_hit_prop(floor.face):-1;
     if(prop>=0)for(unsigned i=0;i<world.guest_count;i++){
         const GuestSolid *g=world.guest_solids+i;
         if(floor.face>=g->first && floor.face-g->first<g->solid->count)
@@ -651,9 +678,10 @@ PlatformContact campaign_actor_support(unsigned room,Point feet){
     // contact tolerance; their death animation does not run locomotion's snap.
     if(room==world.current)return standing_on(feet,.15f);
     PlatformContact contact=campaign_remote_floor(room,feet);
+    if(death_volume(contact.prop))contact.prop=-1;
     if(room>=world.h.rooms || !world.rooms[room].guests || contact.prop>=0)return contact;
     Hit hit;int prop;Point from=feet;from.y+=.15f;
-    if(!campaign_floor_trace(room,from,.30f,&hit,&prop) ||
+    if(!campaign_support_trace(room,from,.30f,&hit,&prop) ||
        prop<0 || hit.normal.y<=.62f || !remote_guest_face(hit.face))return contact;
     for(const GuestMesh *g=world.rooms[room].guests;g;g=g->next){
         if(g->owner!=world.prop_bounds[prop].room || !(g->props.bits[prop/32]&(1u<<(prop%32))))continue;
@@ -662,11 +690,8 @@ PlatformContact campaign_actor_support(unsigned room,Point feet){
     }
     return contact;
 }
-static bool solid_overlaps(const Solid *s,Point lower,Point upper) {
-    if(s->prop<0 || campaign_props[s->prop].hidden || !campaign_props[s->prop].solid) return false;
-    Point lo=s->lo,hi=s->hi;
-    if(campaign_props[s->prop].moved) {
-        const float *m=campaign_props[s->prop].matrix;
+static bool bounds_overlap(Point lo,Point hi,const float *m,Point lower,Point upper) {
+    if(m) {
         Point half={(hi.x-lo.x)*.5f,(hi.y-lo.y)*.5f,(hi.z-lo.z)*.5f};
         Point mid=apply(m,(Point){lo.x+half.x,lo.y+half.y,lo.z+half.z});
         Point ext={fabsf(m[0])*half.x+fabsf(m[3])*half.y+fabsf(m[6])*half.z,
@@ -676,6 +701,11 @@ static bool solid_overlaps(const Solid *s,Point lower,Point upper) {
         hi=(Point){mid.x+ext.x,mid.y+ext.y,mid.z+ext.z};
     }
     return upper.x>=lo.x && lower.x<=hi.x && upper.y>=lo.y && lower.y<=hi.y && upper.z>=lo.z && lower.z<=hi.z;
+}
+static bool solid_overlaps(const Solid *s,Point lower,Point upper) {
+    if(s->prop<0)return false;
+    const CampaignProp *p=campaign_props+s->prop;
+    return !p->hidden && p->solid && bounds_overlap(s->lo,s->hi,p->moved?p->matrix:NULL,lower,upper);
 }
 static bool in_solid(const Solid *s,Point point,float radius){
     return solid_overlaps(s,(Point){point.x-radius,point.y-radius,point.z-radius},
@@ -713,8 +743,9 @@ static bool load_textures(const Mesh *m,unsigned base_limit,unsigned world_limit
             unsigned index=1+world.h.rooms+id;
             unsigned limit=j?world_limit:base_limit;
             if(limit>256 && optional_texture(id))limit=256;
-            if(!seek_to(index) || !native_texture_read_limit(world.file,&world.textures[id],limit))return false;
-            if(!j && m!=&world.sky && graphics_mode!=GRAPHICS_PERFORMANCE && world.textures[id].fmt==GPU_RGB565)
+            bool relight=j && id>1 && world.enhanced && m!=&world.sky;
+            if(!seek_to(index) || !native_texture_read_limit(world.file,&world.textures[id],limit,relight))return false;
+            if(!j && m!=&world.sky && world.enhanced && world.textures[id].fmt==GPU_RGB565)
                 C3D_TexSetLodBias(world.textures+id,-.25f);
             world.loaded[id]=true;
             if(ftell(world.file)!=(long)world.offset[index+1]) return false;
@@ -771,14 +802,13 @@ static void upgrade_sky(void){
     }
 }
 unsigned campaign_upgrade_graphics(void){
-    if(!world.file || graphics_mode==GRAPHICS_PERFORMANCE)return 0;
-    bool panorama=ui_texture_limit(true)>1024 && world.sky.count;
-    unsigned materials=ui_texture_limit(false);
+    if(!world.file || !world.enhanced)return 0;
+    bool panorama=world.sky.count!=0;
     size_t bytes=0;
     for(unsigned id=2;id<world.h.textures;id++){
         // The base sphere uses consecutive IDs after white and neutral.
         // The extra strips are the only unreferenced textures on those maps.
-        if((materials>256 && optional_texture(id)) ||
+        if(optional_texture(id) ||
            (panorama && (id<2+world.sky.count || !world.loaded[id]))){
             unsigned index=1+world.h.rooms+id;
             bytes+=world.offset[index+1]-world.offset[index]+127;
@@ -787,7 +817,7 @@ unsigned campaign_upgrade_graphics(void){
     native_detail_reserve(bytes);
     if(panorama)upgrade_sky();
     unsigned promoted=0;
-    if(materials>256)for(unsigned id=2;id<world.h.textures;id++){
+    for(unsigned id=2;id<world.h.textures;id++){
         if(!optional_texture(id) || !world.loaded[id] || !upgrade_texture(id))continue;
         if(world.textures[id].fmt==GPU_RGB565)C3D_TexSetLodBias(world.textures+id,-.25f);
         promoted++;
@@ -800,10 +830,11 @@ static void extend_box(RayBounds *box,Point p){
     box->hi=(Point){fmaxf(box->hi.x,p.x),fmaxf(box->hi.y,p.y),fmaxf(box->hi.z,p.z)};
 }
 static bool prepare_stage(void) {
-    unsigned sky_batches,world_limit=ui_texture_limit(false);
-    unsigned sky_limit=ui_texture_limit(true);
+    // Load the complete base map before spending any spare memory on detail.
+    unsigned sky_batches,world_limit=world.enhanced?512:128;
+    unsigned sky_limit=world.enhanced?512:256;
     if(!seek_to(0) || !read_data(&sky_batches,4,1) || !read_mesh(&world.sky,sky_batches,UINT32_MAX) ||
-       !read_detail_index() || !load_textures(&world.sky,sky_limit>1024?512:sky_limit,world_limit))return false;
+       !read_detail_index() || !load_textures(&world.sky,sky_limit,world_limit))return false;
     world.rooms=calloc(world.h.rooms,sizeof(StageRoom));if(!world.rooms)return false;
     for(unsigned id=0;id<world.h.rooms;id++){
         ui_loading_progress(5+65*id/world.h.rooms);
@@ -929,12 +960,17 @@ static void build_views(const unsigned path[2]){
     }
 }
 
+static bool upper_landing_wall(const Player *body,Point target,bool airborne);
 bool campaign_enter(unsigned room) {
     if(!world.prepared || room>=world.h.rooms)return false;
     world.collision_ready=false;world.guest_count=0;world.current=room;StageRoom *r=world.rooms+room;
     world.info=r->info;world.openings=r->openings;
     world.solids=r->solids;world.collision=(Triangle*)r->solid_data;world.collision_masks=r->masks_live;
     scene_bind(world.collision,r->faces,r->masks_live,r->live_blocks);
+    scene_landing_walls(NULL);
+    for(unsigned i=0;i<r->info.exits;i++)if(r->openings[i].exit.normal.y<-.999f){
+        scene_landing_walls(upper_landing_wall);break;
+    }
     world.collision_ready=true;
     if(!campaign_collision())return false;
     build_views((unsigned[2]){UINT32_MAX,UINT32_MAX});
@@ -980,6 +1016,26 @@ bool campaign_view_enabled(unsigned view,const bool *enabled){
     const PortalView *v=world.views+view;
     const Aperture *a=world.rooms[world.views[0].room].openings+v->first;
     return enabled[a->exit.id] && (v->tag<16 || enabled[world.rooms[a->exit.room].openings[v->second].exit.id]);
+}
+static bool cast_opening(const PortalView *parent,unsigned opening,const Camera *camera,CastWindow *clip){
+    const Aperture *a=world.rooms[parent->room].openings+opening;
+    CastWindow bounds={INFINITY,-INFINITY,INFINITY,-INFINITY};
+    for(unsigned i=0;i<a->exit.points;i++){
+        Point q=a->verts[i];
+        C3D_FVec v=Mtx_MultiplyFVecH(&parent->inverse,FVec3_New(q.x,q.y,q.z));
+        float x=v.x-camera->eye.x,y=v.y-camera->eye.y,z=v.z-camera->eye.z;
+        if(!cast_project(&bounds,x*camera->forward.x+y*camera->forward.y+z*camera->forward.z,
+                         x*camera->right.x+y*camera->right.y+z*camera->right.z,
+                         x*camera->up.x+y*camera->up.y+z*camera->up.z))return true;
+    }
+    return cast_intersect(clip,bounds);
+}
+bool campaign_cast_view(unsigned view,const Camera *camera,float slope){
+    if(!view || view>=world.view_count)return true;
+    const PortalView *v=world.views+view;
+    CastWindow clip=cast_window(slope);
+    return cast_opening(world.views,v->first,camera,&clip) &&
+           (v->tag<16 || cast_opening(world.views+v->first+1,v->second,camera,&clip));
 }
 const char *campaign_surface(unsigned face){return campaign_room_surface(world.current,face);}
 const char *campaign_room_surface(unsigned room,unsigned face){
@@ -1195,7 +1251,8 @@ static bool join_guest_collision(void){
                 slope=fabsf(ny)/fmaxf(.000001f,sqrtf(nx*nx+ny*ny+nz*nz));
             }
             world.joined[g->first+j]=(Triangle){a,b,c,slope};
-            world.joined_masks[g->first+j]=(home->materials[s->first+j]>>4)&mask;
+            world.joined_masks[g->first+j]=((home->materials[s->first+j]>>4)&mask) |
+                                            (p->moved?SCENE_MOVED:0);
         }
     }
     unsigned full_blocks=r->faces/16;
@@ -1568,6 +1625,53 @@ static bool inside_aperture(const Aperture *a,Point at) {
     return portal_contains(a->verts,a->indices,a->count,a->exit.normal,at);
 }
 
+// Feet own the room until they reach the landing. The torso may already
+// be alongside a railing whose entire collision mesh belongs upstairs.
+static bool over_landing(const Aperture *a,Point p){
+    if(p.x+.22f<a->box.lo.x || p.x-.22f>a->box.hi.x ||
+       p.z+.22f<a->box.lo.z || p.z-.22f>a->box.hi.z)return false;
+    return inside_aperture(a,p) || portal_near_floor_edge(a->verts,a->exit.points,p.x,p.z);
+}
+// A post or railing may belong wholly to the receiving room. Sweep only
+// the actual step against static walls there, with the same radius and
+// retreat rules as the panels on this side of the opening.
+static bool arrival_wall(unsigned room,const Player *body,Point to,bool airborne){
+    Point from=body->position;
+    float height=body->crouched?1.08f:1.70f;
+    Point lo={fminf(to.x,from.x)-.22f,from.y,fminf(to.z,from.z)-.22f};
+    Point hi={fmaxf(to.x,from.x)+.22f,from.y+height,fmaxf(to.z,from.z)+.22f};
+    const StageRoom *r=world.rooms+room;
+    for(unsigned j=0;j<r->info.solids;j++){
+        const Solid *g=r->solids+j;
+        if(g->prop>=0)continue;
+        for(unsigned k=0;k<g->count;){
+            unsigned face=g->first+k,n=16-face%16;
+            if(n>g->count-k)n=g->count-k;
+            const Triangle *t=g->original+k;k+=n;
+            const SceneBounds *b=r->blocks+face/16;
+            if(hi.x<b->low.x || lo.x>b->high.x || hi.y<b->low.y || lo.y>b->high.y ||
+               hi.z<b->low.z || lo.z>b->high.z)continue;
+            for(unsigned f=0;f<n;f++)
+                if(((r->materials[face+f]>>4)&SCENE_BODY) && fabsf(t[f].normal_y)<.62f &&
+                   scene_panel_blocks(t+f,body,to,airborne))return true;
+        }
+    }
+    return false;
+}
+static bool upper_landing_wall(const Player *body,Point target,bool airborne){
+    float height=body->crouched?1.08f:1.70f;
+    for(unsigned i=0;i<world.info.exits;i++){
+        const Aperture *a=world.openings+i;
+        if(a->exit.normal.y>=-.999f || !director.exits[a->exit.id])continue;
+        float plane=a->verts[0].y;
+        if(target.y+height<plane || target.y>plane+.01f)continue;
+        if(!over_landing(a,target) && !over_landing(a,body->position))continue;
+        Player other=*body;other.position=apply(a->exit.transform,body->position);
+        if(arrival_wall(a->exit.room,&other,apply(a->exit.transform,target),airborne))return true;
+    }
+    return false;
+}
+
 Point campaign_transform(const CampaignExit *exit,Point p,bool direction) {
     Point q=apply(exit->transform,p);
     if(direction){q.x-=exit->transform[9];q.y-=exit->transform[10];q.z-=exit->transform[11];}
@@ -1613,9 +1717,10 @@ bool campaign_actor_exit(unsigned room,Point feet,Point next,CampaignExit *out){
 }
 // Only blast occlusion uses this query bit. Keep the underlying shot geometry
 // for static walls and honour the authored flag on each dynamic mesh.
-enum { RAY_BLAST = 1u<<8 };
+enum { RAY_BLAST = 1u<<8, RAY_SUPPORT=1u<<9 };
 static bool ray_solids(const StageRoom *r,const PropSet *guests,Point start,Point dir,float limit,unsigned mask,Hit *hit,int *prop,unsigned emitter,bool floor_only){
-    bool blast=mask==RAY_BLAST;
+    bool blast=mask==RAY_BLAST,support=mask==RAY_SUPPORT;
+    if(support)mask=SCENE_BODY;
     if(blast)mask=SCENE_SHOT;
     bool found=false;Point normal={0};unsigned face_id=UINT32_MAX;
     Point end={start.x+limit*dir.x,start.y+limit*dir.y,start.z+limit*dir.z};
@@ -1624,6 +1729,7 @@ static bool ray_solids(const StageRoom *r,const PropSet *guests,Point start,Poin
     for(unsigned i=0;i<r->info.solids;i++){
         const Solid *g=r->solids+i;
         if(guests && (g->prop<0 || !set_contains(guests,g->prop)))continue;
+        if(support && death_volume(g->prop))continue;
         if(blast && g->prop>=0 && (world.blast_passable[g->prop/8]&(1u<<(g->prop%8))))continue;
         if(emitter!=DIRECTOR_NONE && g->prop>=0 && director_emitter_prop(emitter,g->prop))continue;
         const CampaignProp *p=g->prop<0?NULL:campaign_props+g->prop;
@@ -1632,9 +1738,16 @@ static bool ray_solids(const StageRoom *r,const PropSet *guests,Point start,Poin
             unsigned face=g->first+first,n=16-face%16;
             if(n>g->count-first)n=g->count-first;
             const Triangle *t=g->original+first;first+=n;
+            const SceneBounds *b=r->blocks+face/16;
             if(!p || !p->moved){
-                const SceneBounds *b=r->blocks+face/16;
                 if(hi.x<b->low.x || lo.x>b->high.x || hi.y<b->low.y || lo.y>b->high.y || hi.z<b->low.z || lo.z>b->high.z)continue;
+            }else if(g->count>16){
+                // Remote actors on a moving train probe the floor every tick.
+                // Transform the original block box before its triangles. The
+                // first and last blocks may also contain neighbouring solids,
+                // which only makes these bounds more conservative.
+                Point lower={lo.x-.001f,lo.y-.001f,lo.z-.001f},upper={hi.x+.001f,hi.y+.001f,hi.z+.001f};
+                if(!bounds_overlap(b->low,b->high,p->matrix,lower,upper))continue;
             }
             for(unsigned k=0;k<n;k++){
                 if(!((r->materials[face+k]>>4)&mask))continue;
@@ -1672,7 +1785,8 @@ static bool emitted_face(unsigned face,void *context){
 static bool ray_geometry_emitter(unsigned room,Point start,Point dir,float limit,unsigned mask,Hit *hit,int *prop,unsigned emitter,bool floor_only) {
     *prop=-1;
     if(room==world.current && mask!=RAY_BLAST){
-        bool found=floor_only?scene_floor_trace(start,limit,hit):emitter==DIRECTOR_NONE?scene_trace_mask(start,dir,limit,mask,hit):
+        bool found=mask==RAY_SUPPORT?scene_support_trace(start,limit,hit):
+            floor_only?scene_floor_trace(start,limit,hit):emitter==DIRECTOR_NONE?scene_trace_mask(start,dir,limit,mask,hit):
             scene_trace_filtered(start,dir,limit,mask,hit,emitted_face,&emitter);
         if(!found)return false;
         *prop=campaign_hit_prop(hit->face);return true;
@@ -1746,11 +1860,31 @@ bool campaign_ray_blast(unsigned room,Point start,Point dir,float limit,Hit *hit
 bool campaign_ray_projectile(unsigned room,Point start,Point dir,float limit,bool large,Hit *hit,int *prop){
     return ray_geometry(room,start,dir,limit,large?SCENE_BIG_SHOT:SCENE_SHOT,hit,prop);
 }
+bool campaign_sight_blocked(unsigned room,Point start,Point dir,float limit){
+    if(room==world.current)return scene_trace_mask(start,dir,limit,SCENE_SHOT,NULL);
+    Hit hit;int prop;
+    return campaign_ray_projectile(room,start,dir,limit,false,&hit,&prop);
+}
 bool campaign_ray_emitted(unsigned emitter,unsigned room,Point start,Point dir,float limit,bool large,Hit *hit,int *prop){
     return ray_geometry_emitter(room,start,dir,limit,large?SCENE_BIG_SHOT:SCENE_SHOT,hit,prop,emitter,false);
 }
 bool campaign_floor_trace(unsigned room,Point from,float length,Hit *hit,int *prop){
     return ray_geometry_emitter(room,from,(Point){0,-1,0},length,SCENE_BODY,hit,prop,DIRECTOR_NONE,true);
+}
+void campaign_bind_items(void){
+    // Test the authored rest pose, before starting scripts or restoring a save.
+    // A name alone would also attach loot hidden INSIDE a breakable crate.
+    for(unsigned i=1;i<director.count;i++){
+        const EntityDef *d=director.def+i;
+        if(!(d->flags&2))continue;
+        Point from=d->position;from.y+=.10f;
+        Hit floor;int prop;
+        if(campaign_floor_trace(d->room,from,.20f,&floor,&prop) && prop>=0)
+            director_support_item(i,(unsigned)prop);
+    }
+}
+bool campaign_support_trace(unsigned room,Point from,float length,Hit *hit,int *prop){
+    return ray_geometry_emitter(room,from,(Point){0,-1,0},length,RAY_SUPPORT,hit,prop,DIRECTOR_NONE,true);
 }
 bool campaign_ray_wall(unsigned room,Point start,Point dir,float limit,Hit *hit,int *prop){
     return ray_geometry(room,start,dir,limit,SCENE_BODY,hit,prop);
@@ -1850,7 +1984,7 @@ bool campaign_camera_trace(const Point *feet,Point start,Point direction,float l
         direction=campaign_transform(&exit,direction,true);room=exit.room;
     }
 }
-static bool panel_path_clear(unsigned room,const Player *body,Point target){
+static int panel_path_blocker(unsigned room,const Player *body,Point target){
     const StageRoom *r=world.rooms+room;
     Point from=body->position;
     Point lo={fminf(from.x,target.x)-.22f,fminf(from.y,target.y)+.03f,fminf(from.z,target.z)-.22f};
@@ -1864,11 +1998,32 @@ static bool panel_path_clear(unsigned room,const Player *body,Point target){
             if(!((r->materials[s->first+j]>>4)&SCENE_BODY))continue;
             Triangle t=s->original[j];
             if(p->moved){t.a=apply(p->matrix,t.a);t.b=apply(p->matrix,t.b);t.c=apply(p->matrix,t.c);}
-            if(scene_panel_blocks(&t,body,target,false) || scene_panel_distance(&t,&end)<.22f*.22f-1.e-7f)return false;
+            if(scene_panel_blocks(&t,body,target,false) || scene_panel_distance(&t,&end)<.22f*.22f-1.e-7f)return s->prop;
         }
     }
+    return -1;
+}
+// A lowered drawbridge is tilted across its width. At its low edge the road
+// can be more than one normal step above the deck. Looking for the nearest
+// step from below then finds the underside of the bridge instead of the road.
+static bool step_off_deck(unsigned room,Point feet,const CampaignExit *exit,Point *arrival,bool crouched){
+    if(fabsf(exit->normal.y)>=.5f)return false;
+    Point probe=feet;probe.y+=.12f;
+    Hit deck,floor,ceiling;int prop;
+    if(!campaign_floor_trace(room,probe,.24f,&deck,&prop) || prop<0 || !campaign_props[prop].moved ||
+       deck.normal.y>=.9999f)return false;
+    // Only settle a grounded crossing onto an actual static landing. Do not
+    // raise the general step limit or interfere with jumps and open shafts.
+    probe=*arrival;probe.y+=SCENE_STEP_DOWN+.002f;
+    if(!campaign_floor_trace(exit->room,probe,SCENE_STEP_DOWN+.002f,&floor,&prop) || prop>=0)return false;
+    float rise=floor.point.y-arrival->y;
+    if(rise<=.32f || rise>SCENE_STEP_DOWN)return false;
+    Point head=*arrival;head.y+=crouched?1.06f:1.68f;
+    if(campaign_ray_wall(exit->room,head,(Point){0,1,0},rise+.022f,&ceiling,&prop))return false;
+    arrival->y=floor.point.y;
     return true;
 }
+
 // An enabled BSP exit does not imply an open physical door. The AI graph
 // can place its next node on the far side of a still-moving or closed panel.
 bool campaign_npc_passage(uint16_t *id,Point *position,unsigned destination,Point target,
@@ -1926,23 +2081,33 @@ bool campaign_npc_passage(uint16_t *id,Point *position,unsigned destination,Poin
         Point at={start.x+delta.x*t,start.y+delta.y*t,start.z+delta.z*t};
         if(!inside_aperture(a,at))continue;
         Player body={.position=from,.crouched=crouched};
-        if(!panel_path_clear(room,&body,goal))continue;
+        if(panel_path_blocker(room,&body,goal)>=0)continue;
         body.position=campaign_transform(&a->exit,from,false);
-        if(!panel_path_clear(destination,&body,target))continue;
+        if(panel_path_blocker(destination,&body,target)>=0)continue;
         float length=hypotf(delta.x,delta.z),step=fminf(1,stride/fmaxf(length,.001f));
         Point next={from.x+delta.x*step,from.y+delta.y*step,from.z+delta.z*step};
         *yaw=atan2f(delta.x,delta.z);
         *travel=length*step;
-        if(step+1.e-5f<t){
-            if(room==world.current){
-                body.position=from;room_move(&body,next.x-from.x,next.z-from.z);
-                *travel=hypotf(body.position.x-from.x,body.position.z-from.z);
-                if(*travel<.0001f)continue;
-                next=body.position;
+        bool blocked=false;
+        if(step+1.e-5f<t && room==world.current){
+            body.position=from;room_move(&body,next.x-from.x,next.z-from.z);
+            *travel=hypotf(body.position.x-from.x,body.position.z-from.z);
+            blocked=*travel<.0001f;
+            next=body.position;
+            if(blocked){
+                // The capsule can touch the lip before its axis crosses.
+                // Only let it through on a confirmed deck-to-road step.
+                if(t*length>.32f)continue;
+                next=(Point){at.x,from.y,at.z};
+                *travel=t*length;
             }
-        }else{
+        }
+        if(blocked || step+1.e-5f>=t){
             next.x-=n.x*.008f;next.y-=n.y*.008f;next.z-=n.z*.008f;
             next=campaign_transform(&a->exit,next,false);
+            if(!step_off_deck(room,from,&a->exit,&next,crouched) && blocked)continue;
+            body.position=campaign_transform(&a->exit,from,false);
+            if(fabsf(n.y)<.5f && arrival_wall(destination,&body,next,false))continue;
             *yaw+=atan2f(a->exit.transform[6],a->exit.transform[8]);
             *id=destination;
         }
@@ -1954,15 +2119,34 @@ bool campaign_npc_passage(uint16_t *id,Point *position,unsigned destination,Poin
     }
     return false;
 }
-static bool doorway_panels_clear(const Aperture *a,const Player *p,Point previous,float distance){
+static bool doorway_clear(const Aperture *a,const Player *p,Point previous,float distance,CampaignContact *touch){
     Point n=a->exit.normal;
     // Fit the full capsule on the far side before moving between BSP rooms.
     Point target={p->position.x-(distance+.23f)*n.x,p->position.y-(distance+.23f)*n.y,
                   p->position.z-(distance+.23f)*n.z};
     Player body=*p;body.position=previous;
-    if(!panel_path_clear(world.current,&body,target))return false;
+    // The clearance probe extends beyond the requested step. Only report an
+    // actual touch along the player's motion, never a speculative trigger.
+    if(panel_path_blocker(world.current,&body,target)>=0){
+        if(touch)touch->panel=panel_path_blocker(world.current,&body,p->position);
+        return false;
+    }
     body.position=apply(a->exit.transform,previous);target=apply(a->exit.transform,target);
-    return panel_path_clear(a->exit.room,&body,target);
+    if(panel_path_blocker(a->exit.room,&body,target)>=0){
+        if(touch)touch->panel=panel_path_blocker(a->exit.room,&body,apply(a->exit.transform,p->position));
+        return false;
+    }
+    if(fabsf(n.y)>=.5f)return true;
+    float inset=fmaxf(0,distance+.008f);
+    Point arrival={p->position.x-inset*n.x,p->position.y-inset*n.y,p->position.z-inset*n.z};
+    if(!arrival_wall(a->exit.room,&body,apply(a->exit.transform,arrival),false))return true;
+    // Keep the part of the attempted motion along the threshold. Throwing
+    // away both axes here makes a glancing hit on a post stop the player.
+    if(touch){
+        float side=((p->position.z-previous.z)*n.x-(p->position.x-previous.x)*n.z)/(n.x*n.x+n.z*n.z);
+        touch->slide=(Point){-n.z*side,0,n.x*side};
+    }
+    return false;
 }
 // Walking off a tread can exhaust the current room's floor on a frame with
 // zero vertical motion. Look through the opening for the next reachable step
@@ -1978,10 +2162,11 @@ int campaign_step_down(const Player *p,Point previous,const bool *enabled){
     Point probe=apply(a->exit.transform,lip);probe.y+=margin;
     Hit floor;int prop;
     if(!campaign_floor_trace(a->exit.room,probe,reach-plane+margin,&floor,&prop) ||
-       !doorway_panels_clear(a,p,previous,plane*a->exit.normal.y))return -1;
+       !doorway_clear(a,p,previous,plane*a->exit.normal.y,NULL))return -1;
     return (int)(a-world.openings);
 }
-int campaign_crossing(Player *p,Point previous,Point wish,const bool *enabled) {
+int campaign_crossing(Player *p,Point previous,Point wish,const bool *enabled,CampaignContact *touch) {
+    if(touch)*touch=(CampaignContact){.panel=-1};
     int first=-1;float nearest=INFINITY;bool jamb=false;
     for(unsigned i=0;i<world.info.exits;i++) {
         const Aperture *a=world.openings+i;Point n=a->exit.normal;
@@ -2020,12 +2205,12 @@ int campaign_crossing(Player *p,Point previous,Point wish,const bool *enabled) {
     float distance=(at.x-o.x)*n.x+(at.y-o.y)*n.y+(at.z-o.z)*n.z;
     // Disabled exits have no receiving BSP collision bound to the player. Treat
     // them as closed even during the gap between a panel and its scripted toggle.
-    if(jamb || (enabled && !enabled[a->exit.id]) || !doorway_panels_clear(a,p,previous,distance)){
+    if(jamb || (enabled && !enabled[a->exit.id]) || !doorway_clear(a,p,previous,distance,touch)){
         p->position=previous;return CAMPAIGN_CROSS_BLOCKED;
     }
     return first;
 }
-void campaign_cross(Player *p,const CampaignExit *exit) {
+void campaign_cross(Player *p,const CampaignExit *exit,const Point *ground) {
     // Place the feet just inside the adjoining BSP when a wall edge stopped the capsule.
     const Aperture *a=NULL;
     for(unsigned i=0;i<world.info.exits;i++)if(world.openings[i].exit.id==exit->id){a=world.openings+i;break;}
@@ -2036,5 +2221,6 @@ void campaign_cross(Player *p,const CampaignExit *exit) {
         p->position.x-=inset*n.x;p->position.y-=inset*n.y;p->position.z-=inset*n.z;
     }
     p->position=apply(exit->transform,p->position);
+    if(ground)step_off_deck(world.current,*ground,exit,&p->position,p->crouched);
     p->yaw+=atan2f(exit->transform[6],exit->transform[8]);
 }

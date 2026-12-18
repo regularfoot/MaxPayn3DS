@@ -33,6 +33,29 @@ static void test_air_control_and_void(void){
 }
 
 static bool skip_source(unsigned face,void *context){return face!=*(unsigned*)context;}
+static void test_sight_blockers(void){
+    // The first wall in the mesh is farther away. Cached obstruction tests
+    // must not change projectile impacts, or outlive a moving/destructible door.
+    Triangle faces[]={
+        {{-2,-2,4},{2,-2,4},{0,2,4},0},
+        {{-2,-2,1},{2,-2,1},{0,2,1},0}
+    };
+    uint8_t masks[]={SCENE_SHOT,SCENE_SHOT};
+    Point from={0},dir={0,0,1};Hit hit;
+    assert(scene_open_masks(faces,2,masks));
+    assert(scene_trace_mask(from,dir,6,SCENE_SHOT,NULL));
+    assert(scene_trace_mask(from,dir,6,SCENE_SHOT,&hit) && hit.face==1);
+    assert(scene_trace_mask(from,dir,2,SCENE_SHOT,NULL));
+    assert(!scene_trace_mask(from,dir,.5f,SCENE_SHOT,NULL));
+    masks[1]=SCENE_BODY;
+    assert(!scene_trace_mask(from,dir,2,SCENE_SHOT,NULL));
+    assert(scene_trace_mask(from,dir,2,SCENE_BODY,NULL));
+    faces[0].a.x+=4;faces[0].b.x+=4;faces[0].c.x+=4;scene_refit(0,1);
+    assert(!scene_trace_mask(from,dir,6,SCENE_SHOT,NULL));
+    assert(scene_trace_mask((Point){4,0,0},dir,6,SCENE_SHOT,NULL));
+    scene_close();
+    assert(!scene_trace_mask(from,dir,6,SCENE_SHOT,NULL));
+}
 static void test_emitter_collision(void){
     // Rejecting a source mesh must not shorten the ray or hide another wall
     // immediately behind it. Ordinary bullets must still hit the source.
@@ -402,6 +425,20 @@ static bool open_camera(Point start,Point dir,float length,Hit *hit){
     follow_probes++;return false;
 }
 static void test_follow_camera(void){
+    // The lift mines can be targeted while still six metres overhead.
+    float high=scene_aim_pitch(atan2f(6,1));
+    assert(fabsf(high-atan2f(6,1))<.00001f);
+    assert(scene_aim_pitch(-2)==-1.25f && scene_aim_pitch(.73f)==.73f);
+    for(unsigned i=0;i<8;i++){
+        Player up={.yaw=i*.785398f,.pitch=scene_aim_pitch(2)};
+        Camera view={0};
+        scene_camera_sweep(&view,&up,1.f/60,open_camera);
+        assert(view.forward.y>.98f && view.forward.y<1);
+        scene_camera_converge(&view,&up,6,1);
+        assert(view.forward.y>.97f && fabsf(hypotf(view.right.x,view.right.z)-1)<.0001f);
+        scene_scope(&view,&up);
+        assert(view.forward.y>.98f && view.forward.y<1);
+    }
     // At a steep upward pitch the arm clears the shoulder but the lens
     // cuts the back of the coat. Keep a clear over-the-shoulder view visible.
     Player standing={0};
@@ -727,6 +764,7 @@ int main(void) {
     assert(trigger_contact((Point){.4f,1,0},(Point){0,1,0},.2f));
     test_air_control_and_void();
     test_emitter_collision();
+    test_sight_blockers();
     test_wall_seam();
     test_portal_departure();
     test_shoulder_door();

@@ -28,7 +28,8 @@ static uint16_t (*variants)[4];
 static ParticleTracks tracks;
 typedef struct {Point low,high,origin,marker;unsigned room;float ttl;} ClipBox;
 typedef struct {Point origin,forward,up;unsigned owner,room,id,seed,bone;float age,deadline;bool active,attached;} Burst;
-enum { BURSTS=32, SPRITE_LIQUID=0x4000, SPRITE_CLIPPED=0x8000 };
+enum { BURSTS=32, SPRITE_SNOW=0x2000, SPRITE_LIQUID=0x4000, SPRITE_CLIPPED=0x8000 };
+static float snow_entry[LIMIT];
 static Burst bursts[BURSTS];
 static ClipBox boxes[PARTICLE_SOURCES+BURSTS];
 static C3D_Tex pages[PAGES];
@@ -401,6 +402,16 @@ static void emit_layers(unsigned owner,unsigned id,unsigned room,Point marker,Po
             if(liquid)contained=liquid_ceiling(box,room,marker);
             prepared=true;
         }
+        bool snow=!burst && !anchored && defs[id].kind==0 && g->count==1 && !l->sphere &&
+            up.y>.999f && l->gravity>0 && l->keys[0].drift.y==0 &&
+            drag && drag[index].size_mode==1 && drag[index].velocity_mode==1;
+        Point lo=l->box_first,hi=l->box_last;
+        if(snow && room==director.state[0].room){
+            Point eye=director.state[0].position;
+            float x=eye.x-marker.x,z=eye.z-marker.z;
+            if(!snow_span(lo.x,hi.x,x*right.x+z*right.z-l->offset.x,&lo.x,&hi.x) ||
+               !snow_span(lo.z,hi.z,x*forward.x+z*forward.z-l->offset.z,&lo.z,&hi.z))continue;
+        }
         for(int j=0;j<amount;j++){
             if(used>=g->capacity || used>=LIMIT)return;
             if(burst)key=particle_birth_key(l,(base+j)*stride);
@@ -435,9 +446,9 @@ static void emit_layers(unsigned owner,unsigned id,unsigned room,Point marker,Po
             if(l->sphere){
                 q=random_direction();float r=particle_lerp(l->radius_first,l->radius_last,random_unit());
                 q=(Point){q.x*r,q.y*r,q.z*r};
-            }else q=(Point){particle_lerp(l->box_first.x,l->box_last.x,random_unit()),
-                            particle_lerp(l->box_first.y,l->box_last.y,random_unit()),
-                            particle_lerp(l->box_first.z,l->box_last.z,random_unit())};
+            }else q=(Point){particle_lerp(lo.x,hi.x,random_unit()),
+                            particle_lerp(lo.y,hi.y,random_unit()),
+                            particle_lerp(lo.z,hi.z,random_unit())};
             q.x+=l->offset.x;q.y+=l->offset.y;q.z+=l->offset.z;q=oriented(q,right,up,forward);
             Point v=random_direction();float length=particle_lerp(speed[0],speed[1],random_unit());
             v.x=v.x*length+drift.x+(2*random_unit()-1)*l->spread.x;
@@ -455,6 +466,14 @@ static void emit_layers(unsigned owner,unsigned id,unsigned room,Point marker,Po
                 .pos={origin.x+q.x+age*velocity.x,origin.y+q.y+age*velocity.y,origin.z+q.z+age*velocity.z},
                 .velocity=velocity,
                 .life=lifetime,.size=particle_lerp(size[0],size[1],random_unit()),.low=box->low,.high=box->high};
+            if(snow){
+                Sprite *p=sprites+free_index;
+                float speed_y;
+                p->flip|=SPRITE_SNOW;
+                snow_entry[free_index]=p->age=lifetime*random_unit()*.85f;
+                p->pos.y-=snow_fall(l->gravity,drag[index].strength*2*p->size,p->age,&speed_y);
+                p->velocity.y-=speed_y;
+            }
         }
     }
 }
@@ -634,6 +653,11 @@ void particles_tick(float dt) {
             }
         }
         p->pos.x+=p->velocity.x*step;p->pos.y+=p->velocity.y*step;p->pos.z+=p->velocity.z*step;
+        if((p->flip&SPRITE_SNOW) && p->room==director.state[0].room){
+            Point eye=director.state[0].position;
+            float x=p->pos.x-eye.x,z=p->pos.z-eye.z;
+            if(x*x+z*z>144 || p->pos.y<eye.y-6)p->age=p->life;
+        }
         if((p->flip&SPRITE_LIQUID) && p->pos.y>p->high.y)p->age=p->life;
         if(p->flip&SPRITE_CLIPPED){
             // Rising smoke and flame slide along a side wall until they reach the ceiling.
@@ -746,6 +770,12 @@ void particles_prepare(const Camera *c) {
             Point o=body.position;
             float depth=(o.x-c->eye.x)*c->forward.x+(o.y-c->eye.y)*c->forward.y+(o.z-c->eye.z)*c->forward.z;
             if(depth<=0 || depth>65)continue;
+            uint32_t tint=color;
+            if(p->flip&SPRITE_SNOW){
+                float fade=fminf(1,(p->age-snow_entry[i])*4)*fminf(1,(depth-.35f)*2);
+                if(fade<=0)continue;
+                tint=(color&0xffffff)|((uint32_t)((color>>24)*fade)<<24);
+            }
             float size=p->size*(t>.75f?4*(1-t):1);
             if(shape_curves){
                 float key=t*15;unsigned a=(unsigned)key,b=a<15?a+1:a;
@@ -753,7 +783,7 @@ void particles_prepare(const Camera *c) {
                 size=p->size*(curve[a]+(curve[b]-curve[a])*(key-a))/255.f;
             }
             unsigned kind=defs[p->effect].kind;bool additive=layers?layers[p->layer].additive:(kind==1 || kind==4 || kind==5);
-            unsigned added=sprite_geometry(vertices+used,p,o,body.yaw,c,frame,size,(p->flip&SPRITE_CLIPPED)!=0,color);
+            unsigned added=sprite_geometry(vertices+used,p,o,body.yaw,c,frame,size,(p->flip&SPRITE_CLIPPED)!=0,tint);
             if(!added)continue;
             Batch *previous=count?batches+count-1:NULL;
             if(previous && previous->page==page && previous->portal==portal && previous->additive==additive)

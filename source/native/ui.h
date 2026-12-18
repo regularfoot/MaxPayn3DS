@@ -9,19 +9,14 @@ typedef struct {
     unsigned char horizontal,vertical,deadzone,volume,inverted,tips,music,scheme,reticle,autoaim,lock,autoswitch,slow_assist,recenter,quickaim,gyro;
     unsigned char gyro_horizontal,gyro_vertical;
     unsigned char stick_horizontal,stick_vertical,touch_horizontal,touch_vertical;
-    unsigned char world_textures,sky_textures;
+    unsigned char world_textures,sky_textures; // Preserve the MPS2 layout and older builds’ preferences.
     unsigned char voice;
     unsigned char gyro_deadzone; // 0..10 half-degrees per second
     int16_t gyro_bias[3]; // Calibrated sensor zero in milli-degrees per second
 } UiSettings;
 extern UiSettings ui_settings;
-typedef enum { GRAPHICS_PERFORMANCE, GRAPHICS_QUALITY, GRAPHICS_MAXIMUM } GraphicsMode;
-// Latched on level load so pause-menu edits cannot switch half a pipeline.
-extern GraphicsMode graphics_mode;
-void ui_apply_graphics(void);
 bool ui_touch_shortcuts(void);
 bool ui_touch_slow(void);
-unsigned ui_texture_limit(bool sky);
 void ui_begin_update(void);
 void ui_end_update(void);
 uint32_t ui_game_keys(uint32_t keys);

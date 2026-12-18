@@ -33,11 +33,8 @@ static void audit_move(unsigned i,float dt){
  if(t->room==e->room && dist<=(e->target?.20f:1.f) && fabsf(dy)<1.5f){if(e->target)e->target=DIRECTOR_NONE;return;}
  float stride=(e->target?3.75f:2.f)*e->pace*dt;
  Player p={.position=e->position,.yaw=e->yaw,.crouched=!strncmp(director_text(e->ai),"crouch",6)};
- Hit hit;Point eye=e->position;eye.y+=1.3f;float len=fmaxf(.001f,hypotf(dist,dy));
- bool nodes=!director.controls && dist>2;
- bool direct=!nodes && !agents[i].following && e->room==t->room && e->room==campaign_room_id() && fabsf(dy)<.7f && !scene_trace(eye,(Point){dx/len,dy/len,dz/len},len,&hit);
- bool moved=false;
- if(direct){float step=fminf(stride,dist-.18f)/fmaxf(.001f,dist);moved=scene_move_npc_direct(&p,dx*step,dz*step);if(moved){p.yaw=atan2f(dx,dz);agents[i].following=false;}}
+ bool moved=e->room==t->room && e->room==campaign_room_id() &&
+     campaign_nav_direct(agents+i,&p,target,dist,fminf(stride,dist-.18f),1.3f,e->target!=0 || !director.controls);
  if(!moved)moved=campaign_nav_step(agents+i,&p.position,&e->room,target,t->room,dt,stride,campaign_room_id(),&p.yaw,p.crouched);
  e->position=p.position;e->yaw=p.yaw;
  if(i==focus && director.controls){
@@ -95,9 +92,19 @@ int main(int argc,char**argv){
  assert(campaign_open(stage,false) && director_open(stage,record_tip,stderr));focus=director_find(name);target_focus=focus;assert(focus<director.count);
  agents=calloc(director.count,sizeof*agents);support=calloc(director.count,sizeof*support);assert(agents&&support&&campaign_nav_open(stage));
  campaign_nav_guard(campaign_npc_passage);director_contact_frame(campaign_contact_frame);director_mesh_contact(campaign_body_contact);director_motion_guard(campaign_panel_blocked);director_collision_relevance(campaign_collision_relevant);
- Player initial;room=campaign_start(&initial);player_at(room,initial.position);assert(campaign_enter(room));director_start();advance((unsigned)(20*fps));
+ Player initial;room=campaign_start(&initial);assert(campaign_enter(room));
+ // Match campaign_play. Proximity before EV_START wakes ambushers before
+ // the startup script can put them in idleuntilenemyseen.
+ director.state[0].position=initial.position;director.state[0].room=room;director.state[0].yaw=initial.yaw;
+ director_start();advance((unsigned)(20*fps));
  unsigned phase=0,after=0;bool finished=false;
- if(!strcmp(stage,"p3_l3-3"))assert(interaction("::startroom::trigger_mercs"));
+ if(!strcmp(stage,"p3_l3-2")){
+   // Follow the living escort through the cell, lift, ambush and airlock.
+   // Only Max's actions are staged. Each escort contact must happen
+   // on its own, in particular st1 beyond the cell wall.
+   assert(interaction("::b::door_dummy10::trigger"));
+ }
+ else if(!strcmp(stage,"p3_l3-3"))assert(interaction("::startroom::trigger_mercs"));
  else if(!strcmp(stage,"p1_l3b-1")){
  assert(interaction("::startroom::t1"));advance((unsigned)(5*fps));
  unsigned trigger=director_find("::stairs2::trigger");Point p=director.state[trigger].position;p.y-=.001f;player_at(16,p);advance(1);fprintf(stderr,"PRECONDITION stairs2 collision=%u\n",campaign_props[director.def[trigger].prop].solid);
@@ -114,7 +121,29 @@ int main(int argc,char**argv){
  }
  advance(1);EntityState*s=director.state+focus;
   if(tick%100==0)fprintf(stderr,"STRICT %u phase=%u controls=%u npc_room=%u at=%.3f,%.3f,%.3f goal=%u ai=%s weapon=%s dead=%u\n",tick,phase,director.controls,s->room,s->position.x,s->position.y,s->position.z,s->target,director_text(s->ai),director_text(s->weapon),s->dead);
-  if(!strcmp(stage,"p3_l3-3")){
+  if(!strcmp(stage,"p3_l3-2")){
+   // The corridor trigger schedules c_kill after the scientist leaves
+   // Max in the airlock. Until then he must survive and reach the controls.
+   if(s->dead && phase<5)break;
+   if(!phase && s->room==3 && director.controls && s->target==DIRECTOR_NONE){
+     assert(!director.state[director_find("::b::st1")].enabled);
+     assert(interaction("::shaft2::elevator::detect_player_trigger"));phase++;
+   }else if(phase==1 && s->room==6 && director.state[director_find("::a::block_a_pt1")].enabled){
+     assert(interaction("::a::block_a_pt1"));phase++;
+   }else if(phase==2 && s->room==9 && !director.state[director_find("::startroom::scientist_trigger")].enabled &&
+            !strcmp(director_text(s->ai),"crouch")){
+     director_hit(director_find("::startroom::teleport::mercenary1"),10000);
+     director_hit(director_find("::startroom::teleport::mercenary2"),10000);phase++;
+   }else if(phase==3 && s->room==5){
+     assert(interaction("::airlock::player_entered"));phase++;
+   }else if(phase==4 && director.state[director_find("::airlock::detect_player2")].enabled){
+     assert(interaction("::airlock::detect_player2"));phase++;
+   }
+   if(phase==5 && director.next_level){
+     assert(s->room==director.state[director_find("::airlock_corridor::w1")].room);
+     finished=!strcmp(director_text(director.next_level),"p3_l3-3");
+   }
+  }else if(!strcmp(stage,"p3_l3-3")){
    if(s->dead){finished=true;break;}
   }else if(!strcmp(stage,"p1_l3b-1")){
    if(!phase && director.controls && director.state[director_find("::door_room::max_in_place_trigger")].enabled){phase=1;assert(interaction("::door_room::max_in_place_trigger"));}

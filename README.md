@@ -1,10 +1,10 @@
 # MaxPayn3DS
 
-**MaxPayn3DS** is a fan-made native Max Payne port for **Old 3DS and New 3DS**, playable through the Homebrew Launcher. This is an early-access port. You need your own supported Xbox copy.
+**MaxPayn3DS** is a fan-made native Max Payne port for **Old 3DS and New 3DS**, playable through the Homebrew Launcher. You need your own supported Xbox copy.
 
-**Version 0.3.2** adds three graphics presets on New 3DS. On both models, comic panels appear with the narration, short effects play more consistently, and the game remembers a reload press while an action finishes. [Full changelog](CHANGELOG.md)
+**0.4.0** selects graphics quality automatically, improves lighting on New 3DS and opens the Load menu faster. It also fixes progression issues with moving platforms, doors and escorts. [Full changelog](CHANGELOG.md) · [Graphics roadmap](docs/graphics-roadmap.md)
 
-[Download 0.3.2](https://github.com/regularfoot/MaxPayn3DS/archive/refs/tags/v0.3.2.zip) · [Build on Windows or macOS](#easy-build--windows-and-macos)
+[Download 0.4.0](https://github.com/regularfoot/MaxPayn3DS/archive/refs/tags/v0.4.0.zip) · [Build on Windows or macOS](#easy-build--windows-and-macos)
 
 ![MaxPayn3DS on Nintendo 3DS](docs/maxpayn3ds-poster.png)
 
@@ -18,24 +18,16 @@ On **Old 3DS**, aim with the D-Pad or drag the stylus across the touch screen. T
 
 From the main menu, choose **New Game** to start the campaign or **Tutorial** to try the controls. The campaign supports autosaves and manual save slots. At the top of the pause menu, tap **Quicksave** or press **X** to write the quicksave slot. Tap **Quickload** or press **Y** to load it. You can also select either command with the D-Pad and **A**.
 
-### Graphics and aiming settings
+### Graphics and aiming
 
-Open **Options → Graphics** to select environment and sky texture limits independently. The choices use the mip levels available in your locally converted game data and apply on the next level load.
+The game detects your console at launch. Each level loads the highest detail that fits the model's memory budget and the textures on your disc. The separate Graphics menu is gone. Older settings and `graphics.bin` can stay on your SD card.
 
-| Texture limit | Old 3DS | New 3DS |
-| --- | --- | --- |
-| Environment | 128 | Auto (512), 128, 256, 512 |
-| Sky | Auto (128), 128, 256 | Auto (up to 2048), 128, 256, 512, 1024 |
+| Model | Environment textures | Sky | Upper screen |
+| --- | --- | --- | --- |
+| Old 3DS | Up to 128 pixels | Up to 256 pixels | 400 × 240 per eye |
+| New 3DS | Up to 512 pixels | Panoramas up to 2048 pixels wide | Adaptive 2× vertical supersampling in 2D, 400 × 240 per eye in stereo |
 
-New 3DS also has three graphics presets. Reload the level after changing presets. Choose **Auto** for both texture limits to let the preset choose the highest available detail.
-
-| Preset | New 3DS rendering |
-| --- | --- |
-| Performance | Original texture budget and filtering, with automatic sky detail up to 512 pixels. |
-| Quality (default) | Extra 512-pixel environment textures where memory permits, panoramic skies up to 2048 pixels wide, sharper filtering, softer character lighting and contact shadows for nearby characters. |
-| Maximum | Quality plus 2× vertical supersampling in 2D. Moving the 3D slider up switches to native resolution for each eye. |
-
-These settings use the detail available on your disc. The game falls back to smaller textures when memory is tight. The preset is stored separately in `graphics.bin` so both builds can share their control and voice settings.
+New 3DS lifts midtones in room lighting and adds depth to existing fog. Contact shadows follow the light direction, and gunshots briefly illuminate nearby characters. In 2D it renders at 400 × 480 and downscales to the screen. If GPU time rises, it switches to 400 × 240 until the load stays low. You can move the 3D slider at any time.
 
 Both models reuse character vertices while the pose, equipment and lighting stay unchanged. Old 3DS can also use a larger animation cache when memory permits. The game can release that cache when textures or geometry need the space.
 
@@ -101,7 +93,7 @@ do not require administrator privileges or change system Python. Neither a
 compiler nor the 3DS SDK needs to be installed by the player: audited precompiled
 port code is included as a build input, without any Xbox resources.
 
-**Updating to 0.3.2** keeps the existing save format. Extract the new release into a fresh folder and run the launcher with your disc image to regenerate textures, effects and comic timings. Replace only the game’s `.3dsx` and `.smdh` files on the SD card. Keep your saves and settings in `3ds/maxpayne/`. No original game data is included or downloaded by the scripts.
+**Updating to 0.4.0** keeps the existing save format. Extract the new release into a fresh folder and run the launcher with your disc image to regenerate textures, effects and comic timings. Replace only the game’s `.3dsx` and `.smdh` files on the SD card. Keep your saves and settings in `3ds/maxpayne/`. No original game data is included or downloaded by the scripts.
 
 <a id="build-and-install"></a>
 
@@ -130,7 +122,7 @@ Use a separate checkout for each disc to keep the generated files separate. To c
 
 The campaign build writes `dist/native-full/3ds/maxpayne/maxpayne.3dsx`. Copy it to `3ds/maxpayne/maxpayne.3dsx` on your SD card and run it through the Homebrew Launcher. The game writes saves and settings beside the executable. Set `GAME_DISC` if you extracted the game to a different directory, and `ASSET_PYTHON` if your converters use a separate Python environment. The full 3DSX embeds your locally prepared game data.
 
-For a manual upgrade to 0.3.2, regenerate both the native assets and the campaign data in a fresh checkout using the commands above. If you use two voice languages, repeat the optional conversion below before the final build.
+For a manual upgrade to 0.4.0, regenerate both the native assets and the campaign data in a fresh checkout using the commands above. If you use two voice languages, repeat the optional conversion below before the final build.
 
 ### Optional second voice language
 
@@ -148,6 +140,8 @@ If your disc has English objective strings but you use a Russian interface, an o
 The second source must also be your own extracted Xbox copy. The voice packer converts its sound definitions and comic narration locally, adds language-marked audio variants, and deduplicates identical PCM data. No voice recordings, game tables, comics, or converted game data are supplied by this repository. For an English base with optional Russian speech, use `MP_LANG=en` and `VOICE_LANGUAGE=ru` with your Russian disc as `VOICE_DISC`. Re-run asset preparation when adding or changing a second voice source.
 
 ## Testing status
+
+For 0.4.0, automated playthroughs on a computer reached the credits through all 67 campaign maps. These runs simulate game input and skip video and graphic novel playback. Separate checks cover map openings, save loading, movement, projectile physics and NPC escorts. Azahar runs cover Old and New 3DS rendering, stereo and the moving crane. Both nightmare sequences were checked in Azahar on Old 3DS and in stereo on New 3DS. A full playthrough of 0.4.0 on a physical console is still pending.
 
 For 0.3.2, automated checks covered the graphics loader across all 69 maps, including reduced texture limits and low-memory fallback. Azahar checks covered all three presets and switching between 2D and stereo. Frame rates for the new presets on physical New 3DS hardware have not been measured.
 

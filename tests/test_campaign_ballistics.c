@@ -34,6 +34,7 @@ static const CampaignExit door={.id=0,.room=1,.normal={0,0,-1}};
 static float wall_x;
 static bool ground;
 static unsigned clip_bounces,clip_stops;
+static unsigned shell_bounces,shell_stops;
 static Point surface_at,surface_normal;
 static unsigned bullet_room,blood_hits,explosions,impact_audio,impact_sparks;
 static const char *retail_bank;
@@ -47,6 +48,8 @@ void bank_impact_sound(unsigned owner,unsigned room,Point point,const char *key,
     if(room==1 && !strcmp(key,"projectiles/bullethit_generic") && !strcmp(material,"metal"))impact_audio++;
     if(!strcmp(key,"projectiles/clip_ricochet"))clip_bounces++;
     if(!strcmp(key,"projectiles/clip_freeze"))clip_stops++;
+    if(!strcmp(key,"projectiles/case_12ga_ricochet"))shell_bounces++;
+    if(!strcmp(key,"projectiles/case_12ga_freeze"))shell_stops++;
 }
 const char *director_text(unsigned key){
     static const char *const skins[]={"","rat","scientist","young_max_payne","empty","nonreactive","idle","beretta","merccombat","crouch"};
@@ -115,8 +118,9 @@ bool campaign_ray_wall(unsigned room,Point from,Point direction,float limit,Hit 
     *hit=(Hit){{wall_x,from.y+d*direction.y,from.z+d*direction.z},{-1,0,0},d,0};
     *prop=17;return true;
 }
-bool campaign_floor_trace(unsigned room,Point from,float length,Hit *hit,int *prop){
-    return campaign_ray_wall(room,from,(Point){0,-1,0},length,hit,prop);
+static bool projectile_shelf;
+bool campaign_support_trace(unsigned room,Point from,float length,Hit *hit,int *prop){
+    return !projectile_shelf && campaign_ray_wall(room,from,(Point){0,-1,0},length,hit,prop);
 }
 FILE *campaign_file(const char *name){
     if(!strcmp(name,"combatants.bin")){
@@ -155,6 +159,10 @@ bool campaign_ray_projectile(unsigned room,Point start,Point dir,float limit,boo
     if(room==1 && glass_wall && !large){*prop=-1;return false;}
     return campaign_ray_wall(room,start,dir,limit,hit,prop);
 }
+bool campaign_sight_blocked(unsigned room,Point start,Point dir,float limit){
+    Hit hit;int prop;
+    return campaign_ray_projectile(room,start,dir,limit,false,&hit,&prop);
+}
 static bool blast_passable;
 bool campaign_ray_blast(unsigned room,Point start,Point dir,float limit,Hit *hit,int *prop){
     return !blast_passable && campaign_ray_projectile(room,start,dir,limit,false,hit,prop);
@@ -187,6 +195,49 @@ void director_pierce_prop(unsigned prop,unsigned owner,float damage){
 static bool open_fixture(void){
     free_combatants();
     return read_combatants() && combat_open();
+}
+static void retail_casings(void){
+    const struct {const char *name;float speed,scatter,gravity;} cases[]={
+        {"case_9mm",1.5f,.08f,.8f},{"case_50cal",2,.2f,1},{"case_300cal",3,.1f,1},
+        {"case_12ga",2.1f,.30f,1},{"case_12ga_sawed",6,.01f,1},{"case_40mm",2,0,1}
+    };
+    unsigned before=segments;
+    bool was_open=director.exits[0],was_ground=ground;
+    float was_wall=wall_x;
+    ground=true;wall_x=0;director.exits[0]=false;
+    for(unsigned i=0;i<sizeof cases/sizeof *cases;i++){
+        for(unsigned j=0;j<3;j++)for(int side=-1;side<=1;side+=2){
+            float dt=1.f/(float[]){20,30,60}[j];
+            level_gravity=side>0?20:10;
+            Projectile p={.position={0,1.35f,0}};
+            assert(combat_eject_case(&p,cases[i].name,side,0));
+            Point v=p.velocity;
+            float speed=hypotf(v.x,hypotf(v.y,v.z));
+            assert(fabsf(speed/cases[i].speed-1)<=cases[i].scatter+.0001f);
+            if(i<4)assert(v.x*side>0 && v.y>0);
+            else assert(v.z<0);
+            combat_tick_case(&p,dt,true);
+            assert(fabsf(p.velocity.y-(v.y-level_gravity*cases[i].gravity*dt))<.0001f);
+            for(unsigned k=1;k*dt<3.99f && !p.resting;k++)combat_tick_case(&p,dt,true);
+            assert(p.resting && p.active && p.position.y>0 && p.position.y<.03f);
+        }
+    }
+    // A shell crossing a rotated exit should bounce off the far wall, even
+    // if it is too slow for another bounce by the time it reaches the floor.
+    director.exits[0]=true;wall_x=.13f;level_gravity=20;
+    assert(!shell_bounces && !shell_stops);
+    Projectile p={.position={0,1.35f,.95f}};
+    assert(!combat_eject_case(&p,"grenade",1,0));
+    assert(combat_eject_case(&p,"case_12ga",1,0));
+    p.velocity=(Point){0,0,8};
+    combat_tick_case(&p,.05f,false);
+    assert(p.room==1 && !p.resting && p.position.x>.10f && p.position.x<wall_x);
+    assert(fabsf(p.velocity.x+3.6f)<.001f && shell_bounces==1 && !shell_stops);
+    for(unsigned i=0;i<90 && !p.resting;i++)combat_tick_case(&p,1.f/30,false);
+    assert(p.resting && p.position.y<.03f && shell_stops==1);
+    assert(segments==before);
+    for(unsigned i=0;i<PROJECTILE_LIMIT;i++)assert(!campaign_projectiles[i].active);
+    director.exits[0]=was_open;ground=was_ground;wall_x=was_wall;
 }
 static void retail_pickup(const char *type,const char *air_mesh,const char *item,Effects *fx){
     assert(open_fixture());ground=true;wall_x=.65f;director.exits[0]=true;
@@ -356,6 +407,21 @@ int main(int argc,char **argv){
     for(unsigned i=0;i<180;i++)combat_settle_drops(1.f/60);
     assert(campaign_projectiles[0].active && campaign_projectiles[0].resting && campaign_projectiles[0].dropped);
     assert(fabsf(campaign_projectiles[0].position.y-.03f)<.0001f);
+    // Saving preserves resting flags but not the last platform contacts.
+    // One gun was left at the old deck height and one is on solid ground.
+    campaign_projectiles[1]=campaign_projectiles[0];
+    campaign_projectiles[1].position.y+=4.125f;
+    campaign_projectiles[1].age=100;
+    // The prop at the lower position can support guns but not characters.
+    // A restore must not reset the pickup's lifetime or bounce it again.
+    projectile_shelf=true;
+    campaign_projectiles[0].age=12;
+    combat_restore_supports();
+    projectile_shelf=false;
+    assert(campaign_projectiles[0].resting && campaign_projectiles[0].dropped && campaign_projectiles[0].age==12);
+    assert(!campaign_projectiles[1].resting && !campaign_projectiles[1].dropped && !campaign_projectiles[1].age);
+    for(unsigned i=0;i<180;i++)combat_settle_drops(1.f/60);
+    assert(campaign_projectiles[1].dropped && fabsf(campaign_projectiles[1].position.y-.03f)<.0001f);
     ground=false;
     assert(repeat && !strcmp(repeat->weapons[0],"ingramdual") && repeat->amount==20);
     drop_table=false;assert(open_fixture() && !combat_drop_grant(&drop,true));
@@ -388,6 +454,7 @@ int main(int argc,char **argv){
             assert(emitted==10);
         }
         retail_bank=argv[1];assert(open_fixture());
+        retail_casings();
         unsigned decals=0;
         for(unsigned i=0;i<PROJECTILE_LIMIT;i++){
             const char *type=i&1?"decal_random_bullet":"debris_wood_crate";
@@ -579,6 +646,31 @@ int main(int argc,char **argv){
             assert(fabsf(states[0].hp-(escape?60:60-70/1.2f))<.001f);
         }
         puts("Incoming shots take flight time, allow movement and retain the original health scale.");
+        // A slow grenade can hit the moving player at chest height (backstage
+        // and the Aesir stairwell). A capsule isn't a ledge. Even a contact
+        // starting inside it may only deal impact damage once before falling.
+        for(unsigned rate=0;rate<3;rate++)for(unsigned where=0;where<4;where++){
+            float dt=1.f/(float[]){20,30,60}[rate];
+            assert(open_fixture());combat_set_health_scales(1,1);
+            ground=true;wall_x=.65f;
+            states[0]=(EntityState){.enabled=true,.hp=60,.room=1,.position={1,0,0}};
+            if(where==3)states[0].enabled=false;
+            Point from=(Point){.64f,1.21f,0};
+            if(where==1)from.x=.92f;
+            if(where==2)from=(Point){1,2.1f,0};
+            assert(combat_launch("grenade",1,1,from,(Point){1,0,0}));
+            if(where!=3)wall_x=0;
+            Projectile *grenade=campaign_projectiles;
+            grenade->velocity=where==2?(Point){0,-1,0}:(Point){1,0,0};
+            for(unsigned frame=0;frame*dt<1.6f;frame++){
+                combat_tick(dt,&fx);
+                assert(!grenade->resting || grenade->position.y<.04f);
+            }
+            assert(grenade->active && grenade->resting && !grenade->exploding);
+            assert(states[0].hp==(where==3?60:59));
+            for(unsigned frame=0;frame*dt<.65f;frame++)combat_tick(dt,&fx);
+            assert(!grenade->active);
+        }
     }
     combat_close();free_combatants();puts("Rotated doorway, obstruction, enemy sight and projectile checks passed.");
 }

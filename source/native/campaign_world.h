@@ -7,7 +7,7 @@
 typedef struct HostMatrix C3D_Mtx;
 #endif
 
-enum { CAMPAIGN_EXITS=8, CAMPAIGN_PROPS=256 };
+enum { CAMPAIGN_EXITS=8, CAMPAIGN_PROPS=256, CAMPAIGN_VIEWS=1+CAMPAIGN_EXITS+CAMPAIGN_EXITS*CAMPAIGN_EXITS };
 typedef struct {
     uint32_t id,room,points;
     float transform[12];
@@ -36,6 +36,7 @@ unsigned campaign_view_count(void);
 unsigned campaign_first_view(unsigned room);
 unsigned campaign_next_view(unsigned view);
 bool campaign_view_enabled(unsigned view,const bool *enabled);
+bool campaign_cast_view(unsigned view,const Camera *camera,float slope);
 const C3D_Mtx *campaign_visible_transform(unsigned view);
 bool campaign_anchor_mark(Impact *mark,unsigned face);
 bool campaign_mark_pose(const Impact *mark,Point *center,Point *normal);
@@ -65,15 +66,35 @@ bool campaign_camera_trace(const Point *feet,Point start,Point direction,float l
 void campaign_pierced_props(unsigned room,Point start,Point dir,float limit,uint32_t *seen,unsigned owner,float damage);
 bool campaign_ray_blast(unsigned room,Point start,Point dir,float limit,Hit *hit,int *prop);
 bool campaign_ray_projectile(unsigned room,Point start,Point dir,float limit,bool large,Hit *hit,int *prop);
+bool campaign_sight_blocked(unsigned room,Point start,Point dir,float limit);
 bool campaign_ray_emitted(unsigned emitter,unsigned room,Point start,Point dir,float limit,bool large,Hit *hit,int *prop);
 bool campaign_floor_trace(unsigned room,Point from,float length,Hit *hit,int *prop);
+void campaign_bind_items(void);
+bool campaign_support_trace(unsigned room,Point from,float length,Hit *hit,int *prop);
+// Same clearance as campaign_actor_support, including the authored 12.5 cm
+// gap for actors and the small resting offset of dropped weapons.
+static inline bool campaign_has_ground(unsigned room,Point feet){
+    Hit floor;int prop;
+    feet.y+=.15f;
+    return campaign_support_trace(room,feet,.30f,&floor,&prop) && floor.normal.y>.62f;
+}
+// A ledge that stops a shell or dropped gun need not support a character.
+// Check the same projectile mask and slope used at impact, allowing for
+// the small normal offset applied by the bounce code.
+static inline bool campaign_projectile_supported(unsigned room,Point at,bool large){
+    if(campaign_has_ground(room,at))return true;
+    Hit floor;int prop;
+    at.y+=.05f;
+    return campaign_ray_projectile(room,at,(Point){0,-1,0},.15f,large,&floor,&prop) && floor.normal.y>.5f;
+}
 bool campaign_ray_wall(unsigned room,Point start,Point direction,float limit,Hit *hit,int *prop);
 enum { CAMPAIGN_CROSS_BLOCKED=-2 };
 bool campaign_npc_passage(uint16_t *room,Point *from,unsigned destination,Point target,
                           bool crouched,float stride,float *yaw,float *travel);
-int campaign_crossing(Player *player,Point previous,Point wish,const bool *enabled);
+typedef struct { int panel; Point slide; } CampaignContact;
+int campaign_crossing(Player *player,Point previous,Point wish,const bool *enabled,CampaignContact *touch);
 int campaign_step_down(const Player *player,Point previous,const bool *enabled);
-void campaign_cross(Player *player,const CampaignExit *exit);
+void campaign_cross(Player *player,const CampaignExit *exit,const Point *ground);
 bool campaign_collision(void);
 bool campaign_panel_blocked(unsigned prop,unsigned room,const float *from,const float *to,bool damaging);
 bool campaign_contact_frame(unsigned from,unsigned to,Point center,Point *mapped);
