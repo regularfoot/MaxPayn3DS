@@ -8,7 +8,7 @@
 
 ![MaxPayn3DS — a comic portrait of Max beside subway and shoot-dodge gameplay screenshots](docs/maxpayn3ds-poster.png)
 
-This project is intended for personal use with data from your own copy of Max Payne for Xbox. Build locally from your supported PAL or NTSC disc image. Keep the resulting game data and 3DSX for your own use.
+This project is intended for personal use with data from your own copy of Max Payne for Xbox. Build locally from your original Xbox disc image. Keep the resulting game data and 3DSX for your own use.
 
 ## How it plays
 
@@ -74,7 +74,7 @@ same **complete, self-contained 3DSX** used by previous releases. No separate
 game-data file is installed on the console.
 
 1. [Download the current project ZIP](https://github.com/regularfoot/MaxPayn3DS/archive/refs/heads/main.zip) and **extract the entire folder**.
-2. Put your supported Xbox image beside the launchers. Name it **`max_payne.iso`** or **`max_payne.mdf`**. Keep only one of these two images there. PC/Steam and PlayStation images are not supported.
+2. Put one uncompressed original Xbox image (**.iso**, **.xiso** or **.mdf**) beside the launchers. Any filename works. If several images are present, name just one `max_payne.iso`, `max_payne.xiso` or `max_payne.mdf` to select it. PC/Steam and PlayStation images are not supported.
 3. Double-click **`Install-Windows.bat`** on 64-bit Windows, or **`Install-macOS.command`** on macOS (Intel or Apple Silicon).
 4. Wait for **Ready!** First launch downloads tools; disc conversion can take a while. It needs an internet connection and at least 12 GiB free space. If interrupted, rerun the same launcher to resume completed conversion steps.
 5. Copy the **`3ds` folder inside `installed`** to the **root of your SD card**. Keep existing saves and settings, then launch MaxPayn3DS through HBL.
@@ -83,10 +83,15 @@ The result contains `maxpayne.3dsx` and `maxpayne.smdh` in `3ds/maxpayne/`.
 All converted game resources remain inside the large `.3dsx`; the game’s resource
 loading and runtime code are unchanged by this build method.
 
-The supported Xbox PAL and NTSC revisions below are detected automatically. The
-base interface language follows the existing defaults (Russian for the supported
-PAL copy, English for NTSC). Advanced options are described in the
-[build-script documentation](installer/README.md).
+The two [verified disc revisions](#build-and-install) keep their original defaults
+(Russian for the tested PAL copy and English for NTSC-U). The installer also
+recognizes other copies with compatible Xbox animation code and game archives.
+For these copies the interface defaults to English unless the known Russian
+archive is detected. You can [select the interface language manually](installer/README.md).
+
+The image must contain an XDVDFS game partition with 2048-byte sectors.
+If a revision is rejected, please report the exact error and the `default.xbe`
+SHA-256 if shown. Keep the image and game files private.
 
 The scripts keep tools and work files in `.installer/` beside the project. They
 do not require administrator privileges or change system Python. Neither a
@@ -101,7 +106,7 @@ port code is included as a build input, without any Xbox resources.
 
 Install devkitARM, libctru, Citro3D, FFmpeg, liblz4, and Python 3.11 or newer with Pillow, NumPy, and Unicorn. Add the source directories of [dade](https://github.com/Tatsh/dade/tree/8fcd00aa194cfdbc1cee27fdf94c29502b012290) and [max_payne_sdk](https://github.com/m0nstr0/max_payne_ldb_importer/tree/708a64a3ff81c7ed645549ffcf3f451b91c5ba3d) to `PYTHONPATH`. Set `DEVKITPRO` to your SDK directory. On systems without a supported system font, set `MP_UI_FONT` to a TrueType font with Latin and Cyrillic glyphs.
 
-The same commands work with both supported revisions. The extractor preserves the disc's original layout. The conversion tools find the RAS archives in the disc root or its `english/` directory. The animation packer reads the transition rules from the disc's `default.xbe` with Unicorn during asset preparation.
+The following two revisions have been tested directly. The extractor preserves the disc's original layout. The conversion tools find the RAS archives in the disc root or its `english/` directory. The animation packer reads the transition rules from the disc's `default.xbe` with Unicorn during asset preparation.
 
 | Disc revision | `default.xbe` SHA-256 |
 | --- | --- |

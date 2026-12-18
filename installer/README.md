@@ -1,8 +1,8 @@
 # Click-to-build tools
 
 Double-click `Install-Windows.bat` (64-bit Windows) or `Install-macOS.command`
-(Intel or Apple Silicon). Put one supported Xbox image named `max_payne.iso`
-or `max_payne.mdf` beside the launchers first. Extract the entire project ZIP.
+(Intel or Apple Silicon). Extract the entire project ZIP first and place one original Xbox
+image (.iso, .xiso or .mdf) beside the launchers. The filename can vary.
 
 The result is the usual complete `installed/3ds/maxpayne/maxpayne.3dsx`, with
 all game resources embedded, plus `maxpayne.smdh`. Copy the `3ds` folder inside
@@ -18,8 +18,12 @@ wheel; its license files remain in the installed package.
 `sources.json` pins the same dade and max_payne_sdk source revisions used by
 the source-build instructions, with archive checksums. Their original MIT
 and GPLv3 license files are retained in `.installer/libraries/`. No Xbox data
-is downloaded or uploaded by the builder. Both supported PAL and NTSC revisions
-use the existing conversion scripts and language detection.
+is downloaded or uploaded by the builder. The original PAL and NTSC-U
+fingerprints keep their existing conversion paths. Additional revisions need
+the Max Payne title ID, matching animation routines after address normalization,
+the same action IDs, and compatible RAS files. Only verified code fragments
+are loaded into Unicorn for these revisions. Other localizations and modified
+game data are not guaranteed to work.
 
 `code/en/engine.bin` and `code/ru/engine.bin` are precompiled port-code inputs
 without RomFS or Xbox assets. They are not the finished game and should not be
@@ -36,7 +40,7 @@ Both launchers accept `--check-tools` to test their private tools without a disc
 Advanced users may pass `--image /path/to/disc.iso`, `--disc /path/to/extracted`,
 or `--language en` / `--language ru`. Conversion steps are recorded privately;
 rerunning after an interruption resumes completed steps. Errors are recorded
-in `.installer/install.log`. The supported Xbox revisions are listed in the
+in `.installer/install.log`. The two reference Xbox revisions are listed in the
 main README. First conversion needs at least 12 GiB free space and internet.
 
 Download sources:
@@ -50,3 +54,12 @@ Download sources:
 
 The image and all converted resources remain the user's private files.
 `.installer/`, `installed/` and disc images are ignored by Git.
+
+
+## Local compatibility tests
+
+Run `python tests/test_installer_image.py` with the installer dependencies.
+To compare both detection paths on your own extracted reference copies, run
+`python tests/test_xbox_compat.py /path/to/pal /path/to/ntsc`. This checks
+header changes, section relocation and rejection of changed instructions.
+Temporary variants never overwrite the originals.

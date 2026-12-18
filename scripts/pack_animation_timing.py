@@ -6,7 +6,7 @@ import re
 import struct
 
 from pack_native import member
-from xbox_disc import REVISIONS, archive_root
+from xbox_disc import identify, archive_root
 
 ACTION_HEADER_SHA = '1bd37311d4f9bf897d1c2942ca59f467f1c5234891154f5402480cb0883181ce'
 RULE_COUNT = 447
@@ -25,24 +25,26 @@ def transition_data(executable, action_ids):
     from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EIP, UC_X86_REG_ESP
 
     image = executable.read_bytes()
-    digest = hashlib.sha256(image).hexdigest()
-    if digest not in REVISIONS:
-        raise ValueError(f'Unsupported default.xbe revision: SHA-256 {digest}')
-    constructor, allocate_tree, insert_pair, config_globals = LAYOUTS[REVISIONS[digest]]
+    name, compatible = identify(image)
+    constructor, allocate_tree, insert_pair, config_globals = compatible[0] if compatible else LAYOUTS[name]
 
     cpu = Uc(UC_ARCH_X86, UC_MODE_32)
     image_limit = 0x800000
     cpu.mem_map(0, image_limit)
-    base = struct.unpack_from('<I', image, 0x104)[0]
-    section_count, section_table = struct.unpack_from('<II', image, 0x11C)
-    for index in range(section_count):
-        entry = section_table - base + 56 * index
-        address, _, offset, length = struct.unpack_from('<4I', image, entry + 4)
-        if not length:
-            continue
-        if address < base or address + length > image_limit or offset + length > len(image):
-            raise ValueError(f'Invalid XBE section {index}')
-        cpu.mem_write(address, image[offset:offset + length])
+    if compatible:
+        for address, fragment in compatible[1]:
+            cpu.mem_write(address, fragment)
+    else:
+        base = struct.unpack_from('<I', image, 0x104)[0]
+        section_count, section_table = struct.unpack_from('<II', image, 0x11C)
+        for index in range(section_count):
+            entry = section_table - base + 56 * index
+            address, _, offset, length = struct.unpack_from('<4I', image, entry + 4)
+            if not length:
+                continue
+            if address < base or address + length > image_limit or offset + length > len(image):
+                raise ValueError(f'Invalid XBE section {index}')
+            cpu.mem_write(address, image[offset:offset + length])
 
     rule_object = 0x1000000
     config = rule_object + 0x7000
@@ -96,14 +98,18 @@ def transition_data(executable, action_ids):
     return rules, copy_pairs, phase_pairs
 
 
-def encode(disc, folder):
+def action_ids_from_disc(disc):
     header = member(archive_root(disc) / 'x_headers.ras', 'data/database/characteranimid.h')
     if hashlib.sha256(header).hexdigest() != ACTION_HEADER_SHA:
         raise ValueError('Unsupported Xbox animation action IDs')
-    action_ids = {
+    return {
         key.lower(): int(value, 0)
         for key, value in re.findall(r'#define\s+CHARANIM_(\w+)\s+(0x[0-9a-fA-F]+|[0-9]+)', header.decode('latin1'))
     }
+
+
+def encode(disc, folder):
+    action_ids = action_ids_from_disc(disc)
     rules, copy_pairs, phase_pairs = transition_data(disc / 'default.xbe', action_ids)
     index = (folder / 'poses.idx').read_bytes()
     action_count = struct.unpack_from('<I', index, 8)[0]

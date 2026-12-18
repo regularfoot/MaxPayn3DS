@@ -16,11 +16,18 @@ def sha256(path):
     with Path(path).open('rb') as f: return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
+IMAGE_TYPES = ('.iso', '.xiso', '.mdf')
+
+
 def source_image(root):
-    candidates = [p for p in root.iterdir() if p.is_file() and p.name.lower() in ('max_payne.iso', 'max_payne.mdf')]
+    candidates = [p for p in root.iterdir() if not p.name.startswith('.')
+                  and p.suffix.lower() in IMAGE_TYPES and p.is_file()]
+    named = [p for p in candidates if p.stem.lower() == 'max_payne']
+    if len(named) == 1:
+        return named[0]
     if len(candidates) != 1:
-        raise ValueError('Place ONE Xbox image named max_payne.iso or max_payne.mdf beside the installer. '
-                         'A PC/PlayStation disc image is not supported.')
+        raise ValueError('Place one original Xbox ISO, XISO or MDF beside the installer. '
+                         'If several are present, name just one max_payne.iso, max_payne.xiso or max_payne.mdf.')
     return candidates[0]
 
 
@@ -218,7 +225,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1])
     p.add_argument('--disc', type=Path, help='Already extracted Xbox disc (advanced)')
-    p.add_argument('--image', type=Path, help='Xbox ISO/MDF (otherwise max_payne.iso/mdf beside launcher)')
+    p.add_argument('--image', type=Path, help='Xbox ISO/XISO/MDF (otherwise auto-detect beside launcher)')
     p.add_argument('--prepared', nargs=2, type=Path, metavar=('NATIVE','CAMPAIGN'), help='Use previously converted private assets (advanced)')
     p.add_argument('--language', choices=('auto','en','ru'), default='auto')
     p.add_argument('--check-tools', action='store_true', help='Check installer dependencies without game data')
@@ -242,7 +249,7 @@ def main(argv=None):
             print('Checking extracted disc...',flush=True);source_id=disc_fingerprint(disc)
         else:
             image = args.image.resolve() if args.image else source_image(root)
-            if image.suffix.lower() not in ('.iso','.mdf'): raise ValueError('Choose an Xbox ISO or MDF')
+            if image.suffix.lower() not in IMAGE_TYPES: raise ValueError('Choose an Xbox ISO, XISO or MDF')
             print('Checking image...', flush=True); source_id = sha256(image)
             disc = private/'discs'/source_id[:16]
             if not (disc/'.extracted').is_file():
@@ -255,8 +262,14 @@ def main(argv=None):
                 (stage/'.extracted').write_text(source_id+'\n')
                 if disc.exists(): shutil.rmtree(disc)
                 stage.replace(disc)
-        revision_name = revision(disc); locale = language(disc)
-        print('Supported Xbox '+revision_name+' copy; language: '+locale, flush=True)
+        revision_name = revision(disc)
+        if revision_name == 'compatible':
+            from pack_animation_timing import action_ids_from_disc
+            action_ids_from_disc(disc)
+            print('Additional Xbox revision: animation layout and action IDs verified.', flush=True)
+        locale = language(disc)
+        os.environ['MP_LANG'] = locale
+        print(f'Xbox disc: {revision_name}, language: {locale}', flush=True)
         work = private/'work'/(source_id[:16]+'-'+converter_fingerprint(root)[:10]+'-'+locale)
         source, native, campaign = (work/x for x in ('source','native','campaign'))
         work.mkdir(parents=True, exist_ok=True)

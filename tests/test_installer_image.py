@@ -131,6 +131,58 @@ class BuilderTests(unittest.TestCase):
                     (native/source.name).write_bytes(source.read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'))
             self.assertEqual(source_hash(folder), source_hash(ROOT))
 
+    def test_auto_image_selection(self):
+        with TemporaryDirectory() as scratch:
+            folder = Path(scratch)
+            image = folder/'Max Payne (USA).XISO'
+            image.touch()
+            (folder/'._Max Payne (USA).XISO').touch()
+            self.assertEqual(source_image(folder), image)
+            (folder/'another.iso').touch()
+            with self.assertRaises(ValueError):
+                source_image(folder)
+            named = folder/'max_payne.mdf'
+            named.touch()
+            self.assertEqual(source_image(folder), named)
+
+    def test_xiso_partition_offsets(self):
+        from extract_xiso import MAGIC, SECTOR, extract
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            image = root/'Game.xiso'
+            for base in (0, 0x2080000, 0xFD90000, 0x600000):
+                with image.open('wb') as stream:
+                    stream.seek(base + 32 * SECTOR)
+                    stream.write(MAGIC + struct.pack('<II', 33, SECTOR))
+                    stream.seek(base + 33 * SECTOR - len(MAGIC))
+                    stream.write(MAGIC)
+                    stream.write(struct.pack('<HHIIBB', 0, 0, 34, 4, 0, 11) + b'default.xbe')
+                    stream.seek(base + 34 * SECTOR)
+                    stream.write(b'XBEH')
+                dest = root/str(base)
+                extract(image, dest)
+                self.assertEqual((dest/'default.xbe').read_bytes(), b'XBEH')
+            image.write_bytes(bytes(33 * SECTOR) + MAGIC + bytes(3 * SECTOR))
+            with self.assertRaisesRegex(ValueError, 'XDVDFS'):
+                extract(image, root/'invalid')
+
+    def test_unknown_executables_fail_closed(self):
+        from xbox_disc import identify
+        image = bytearray(4096)
+        image[:4] = b'XBEH'
+        struct.pack_into('<II', image, 0x104, 0x10000, 2048)
+        struct.pack_into('<III', image, 0x118, 0x10200, 1, 0x10300)
+        struct.pack_into('<5I', image, 0x300, 4, 0x11000, 2048, 2048, 2048)
+        for data in (b'', image, image[:100]):
+            with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                identify(data)
+        struct.pack_into('<I', image, 0x208, 0x54540003)
+        with self.assertRaisesRegex(ValueError, 'No verified animation layout'):
+            identify(image)
+        struct.pack_into('<I', image, 0x30c, 4096)
+        with self.assertRaisesRegex(ValueError, 'Invalid XBE section'):
+            identify(image)
+
     def test_image_selection(self):
         with TemporaryDirectory() as scratch:
             folder = Path(scratch)

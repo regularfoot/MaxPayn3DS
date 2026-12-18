@@ -5,6 +5,37 @@ import struct
 from pathlib import Path
 
 
+MAGIC = b'MICROSOFT*XBOX*MEDIA'
+SECTOR = 2048
+
+
+def volume(stream, size):
+    # Fast paths for plain XISOs and the usual full-disc partition offsets.
+    for base in (0, 0xFD90000, 0x2080000):
+        stream.seek(base + 32 * SECTOR)
+        header = stream.read(SECTOR)
+        if len(header) == SECTOR and header.startswith(MAGIC):
+            return base, *struct.unpack_from('<II', header, 20)
+
+    # Repacked discs may prepend padding or a video partition. Scan in
+    # sector-aligned chunks, requiring both signatures and a valid root extent.
+    start = 32 * SECTOR
+    chunk = 4 << 20
+    stream.seek(start)
+    for offset in range(start, size, chunk):
+        data = stream.read(chunk)
+        pos = data.find(MAGIC)
+        while pos >= 0:
+            if pos % SECTOR == 0 and data[pos:pos + SECTOR].endswith(MAGIC) and pos + SECTOR <= len(data):
+                base = offset + pos - start
+                sector, length = struct.unpack_from('<II', data, pos + 20)
+                if sector and length and base + sector * SECTOR + length <= size:
+                    return base, sector, length
+            pos = data.find(MAGIC, pos + 1)
+    raise ValueError('No XDVDFS game partition found. Use an uncompressed original Xbox image '
+                     'with 2048-byte sectors, not a PC disc or a compressed archive.')
+
+
 def extract(image, destination):
     image_size = image.stat().st_size
     destination.mkdir(parents=True, exist_ok=True)
@@ -19,16 +50,8 @@ def extract(image, destination):
             if len(data) != size:
                 raise ValueError('Truncated image')
             return data
-        base = None
-        for candidate in (0, 0xFD90000, 0x2080000):
-            if candidate + 33 * 2048 <= image_size:
-                header = read(candidate + 32 * 2048, 2048)
-                if header[:20] == b'MICROSOFT*XBOX*MEDIA':
-                    base = candidate
-                    root_sector, root_size = struct.unpack_from('<II', header, 20)
-                    break
-        if base is None:
-            raise ValueError('No XDVDFS volume found')
+        base, root_sector, root_size = volume(stream, image_size)
+
         def directory(sector, size, folder):
             nonlocal count
             key = (sector, size)
