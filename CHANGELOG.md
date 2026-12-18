@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1 — 2026-12-18
+
+- Put one uncompressed original Xbox ISO, XISO or MDF beside the launcher. You can keep its filename.
+- The installer now finds game partitions at additional sector offsets and checks compatible animation code even when the full `default.xbe` checksum differs.
+- Both reference discs (PAL and NTSC-U) were tested. Additional checks used modified copies of those discs. Other retail revisions still need confirmation.
+- Keep gameplay, settings and saves unchanged from 0.4.0.
+
 ## 0.4.0 — 2026-12-18
 
 - On New 3DS, lift midtones in room lightmaps, strengthen distance haze inside the existing fog range, and direct contact shadows away from the main light. Gunshots briefly light nearby characters.

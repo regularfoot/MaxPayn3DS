@@ -2,9 +2,9 @@
 
 **MaxPayn3DS** is a fan-made native Max Payne port for **Old 3DS and New 3DS**, playable through the Homebrew Launcher. You need your own supported Xbox copy.
 
-**0.4.0** selects graphics quality automatically, improves lighting on New 3DS and opens the Load menu faster. It also fixes progression issues with moving platforms, doors and escorts. [Full changelog](CHANGELOG.md) · [Graphics roadmap](docs/graphics-roadmap.md)
+**0.4.1** recognizes more Xbox disc layouts and compatible executable revisions. Place one ISO, XISO or MDF beside the installer with its original filename. [Full changelog](CHANGELOG.md) · [Graphics roadmap](docs/graphics-roadmap.md)
 
-[Download 0.4.0](https://github.com/regularfoot/MaxPayn3DS/archive/refs/tags/v0.4.0.zip) · [Build on Windows or macOS](#easy-build--windows-and-macos)
+[Download 0.4.1](https://github.com/regularfoot/MaxPayn3DS/archive/refs/tags/v0.4.1.zip) · [Build on Windows or macOS](#easy-build--windows-and-macos)
 
 ![MaxPayn3DS — a comic portrait of Max beside subway and shoot-dodge gameplay screenshots](docs/maxpayn3ds-poster.png)
 
@@ -98,7 +98,7 @@ do not require administrator privileges or change system Python. Neither a
 compiler nor the 3DS SDK needs to be installed by the player: audited precompiled
 port code is included as a build input, without any Xbox resources.
 
-**Updating to 0.4.0** keeps the existing save format. Extract the new release into a fresh folder and run the launcher with your disc image to regenerate textures, effects and comic timings. Replace only the game’s `.3dsx` and `.smdh` files on the SD card. Keep your saves and settings in `3ds/maxpayne/`. No original game data is included or downloaded by the scripts.
+**Updating to 0.4.1** is optional for anyone already playing 0.4.0. Gameplay and the save format are unchanged. If you are updating from an older release, keep your saves and settings. Extract the new release into a fresh folder and run the launcher with your disc image to regenerate textures, effects and comic timings. Replace only the game’s `.3dsx` and `.smdh` files on the SD card. Keep your saves and settings in `3ds/maxpayne/`. No original game data is included or downloaded by the scripts.
 
 <a id="build-and-install"></a>
 
@@ -127,7 +127,7 @@ Use a separate checkout for each disc to keep the generated files separate. To c
 
 The campaign build writes `dist/native-full/3ds/maxpayne/maxpayne.3dsx`. Copy it to `3ds/maxpayne/maxpayne.3dsx` on your SD card and run it through the Homebrew Launcher. The game writes saves and settings beside the executable. Set `GAME_DISC` if you extracted the game to a different directory, and `ASSET_PYTHON` if your converters use a separate Python environment. The full 3DSX embeds your locally prepared game data.
 
-For a manual upgrade to 0.4.0, regenerate both the native assets and the campaign data in a fresh checkout using the commands above. If you use two voice languages, repeat the optional conversion below before the final build.
+For a manual upgrade from a version before 0.4.0, regenerate both the native assets and the campaign data in a fresh checkout using the commands above. If you use two voice languages, repeat the optional conversion below before the final build.
 
 ### Optional second voice language
 
