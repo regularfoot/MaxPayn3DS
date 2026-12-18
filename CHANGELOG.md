@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.2 — 2026-12-18
+
+- Add **Options → Controls → Swap Sticks** on New 3DS. Enable it to move with the C-Stick and aim with the Circle Pad in the campaign and practice modes.
+- Show the active layout in the controls menu and update the movement hints when switching. Keep each stick’s dead zone and apply aim sensitivity to the camera.
+- Save the layout across restarts. Earlier settings default to the standard layout. Old 3DS keeps that layout even when sharing an SD card with New 3DS.
+
 ## 0.4.1 — 2026-12-18
 
 - Put one uncompressed original Xbox ISO, XISO or MDF beside the launcher. You can keep its filename.

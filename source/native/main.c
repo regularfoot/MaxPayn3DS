@@ -32,12 +32,6 @@ static void memory_report(const char *stage,u64 since) {
     fflush(journal);
 }
 
-static float axis(int amount) {
-    int magnitude=amount<0?-amount:amount;
-    int dead=5+10*ui_settings.deadzone;
-    if (magnitude<=dead) return 0;
-    return copysignf(fminf(1,(magnitude-dead)/(150.f-dead)),(float)amount);
-}
 
 static const char *areas[]={"StartRoom","Alley2","Street","Subway","Side alley","Dead end",
                             "Entry hall","Telephone","Living room","Stairs"};
@@ -245,11 +239,12 @@ static bool play_level(RoomId first,UiChoice *next) {
         circlePosition move={0},look={0};
         hidCircleRead(&move);
         hidCstickRead(&look);
+        GameSticks sticks=ui_game_sticks(move.dx,move.dy,look.dx,look.dy);
         u64 now=svcGetSystemTick();
         float dt=fminf(.05f,(float)(now-previous)/SYSCLOCK_ARM11);
         previous=now;
-        float turn=cstick_axis(look.dx,ui_settings.deadzone)+(!!(held&KEY_DRIGHT)-!!(held&KEY_DLEFT));
-        float pitch=cstick_axis(look.dy,ui_settings.deadzone)+(!!(held&KEY_DUP)-!!(held&KEY_DDOWN));
+        float turn=sticks.turn+(!!(held&KEY_DRIGHT)-!!(held&KEY_DLEFT));
+        float pitch=sticks.pitch+(!!(held&KEY_DUP)-!!(held&KEY_DDOWN));
         GyroLook motion=gyro_read(dt,ui_settings.gyro_horizontal,ui_settings.gyro_vertical,ui_settings.gyro_deadzone);
         float manual_yaw=touch_look_angle(turn,gesture.dx,dt,ui_settings.stick_horizontal,ui_settings.touch_horizontal,false);
         float manual_pitch=touch_look_angle(pitch,gesture.dy,dt,ui_settings.stick_vertical,ui_settings.touch_vertical,true);
@@ -259,7 +254,7 @@ static bool play_level(RoomId first,UiChoice *next) {
         bool jump_tap=gesture.pressed==TOUCH_JUMP;
         if(crouch_tap || jump_tap)touch.origin=TOUCH_NONE;
         bool changed_stance=crouch_tap && scene_toggle_crouch(&p);
-        float x=axis(move.dx),z=axis(move.dy),len=sqrtf(x*x+z*z);
+        float x=sticks.x,z=sticks.z,len=sqrtf(x*x+z*z);
         if (len>.0001f) { x/=len; z/=len; }
         float s=sinf(p.yaw),c=cosf(p.yaw);
         Point before=p.position;

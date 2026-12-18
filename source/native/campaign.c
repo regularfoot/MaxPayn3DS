@@ -196,11 +196,6 @@ static void refill_npc(NpcAmmo *a,int gun){
 static unsigned maximum_health(void) {
     return director.def[0].max_health?director.def[0].max_health:100;
 }
-static float axis(int value) {
-    int dead=5+ui_settings.deadzone*10;
-    if(abs(value)<=dead) return 0;
-    return copysignf(fminf(1,(abs(value)-dead)/(150.f-dead)),value);
-}
 static void pickup(const char *name) {
     if(!strcmp(name,"painkiller")) return;
     int gun=find_gun(name);if(gun<0) return;
@@ -2577,12 +2572,13 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
            guns[inventory.equipped].capacity && spare_rounds(inventory.equipped))
             pending_reload=inventory.equipped;
         circlePosition move={0},look={0};hidCircleRead(&move);hidCstickRead(&look);
+        GameSticks sticks=ui_game_sticks(move.dx,move.dy,look.dx,look.dy);
         styles[0].manual_turn=0;
-        float x=player_input?axis(move.dx):0,z=player_input?axis(move.dy):0;
+        float x=player_input?sticks.x:0,z=player_input?sticks.z:0;
         bool focused=false;
         if(player_input) {
             GyroLook motion=gyro_read(real,ui_settings.gyro_horizontal,ui_settings.gyro_vertical,ui_settings.gyro_deadzone);
-            float turn=cstick_axis(look.dx,ui_settings.deadzone),pitch=cstick_axis(look.dy,ui_settings.deadzone);
+            float turn=sticks.turn,pitch=sticks.pitch;
             float manual_yaw=touch_look_angle(turn+!!(held&KEY_DRIGHT)-!!(held&KEY_DLEFT),gesture.dx,real,ui_settings.stick_horizontal,ui_settings.touch_horizontal,false);
             float manual_pitch=touch_look_angle(pitch+!!(held&KEY_DUP)-!!(held&KEY_DDOWN),gesture.dy,real,ui_settings.stick_vertical,ui_settings.touch_vertical,true);
             styles[0].manual_turn=manual_yaw/inventory.zoom;

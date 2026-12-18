@@ -232,7 +232,7 @@ static bool valid_percent(unsigned percent,unsigned max){
     return percent>=MIN_PERCENT && percent<=max && percent%STEP_PERCENT==0;
 }
 static bool valid_settings(const UiSettings *s){
-    return valid_percent(s->gyro_horizontal,GYRO_MAX_PERCENT) && valid_percent(s->gyro_vertical,GYRO_MAX_PERCENT) &&
+    return s->swap_sticks<2 && valid_percent(s->gyro_horizontal,GYRO_MAX_PERCENT) && valid_percent(s->gyro_vertical,GYRO_MAX_PERCENT) &&
         valid_percent(s->stick_horizontal,AIM_MAX_PERCENT) && valid_percent(s->stick_vertical,AIM_MAX_PERCENT) &&
         valid_percent(s->touch_horizontal,AIM_MAX_PERCENT) && valid_percent(s->touch_vertical,AIM_MAX_PERCENT) &&
         abs(s->gyro_bias[0])<=10000 && abs(s->gyro_bias[1])<=10000 && abs(s->gyro_bias[2])<=10000 &&
@@ -241,13 +241,17 @@ static bool valid_settings(const UiSettings *s){
         s->slow_assist<2 && s->recenter<2 && s->quickaim<2 && s->horizontal<=4 && s->vertical<=4 && s->deadzone<=4 &&
         s->volume<=4 && s->inverted<=1 && s->tips<=1 && s->music<=4;
 }
+// MPS2 stores the original prefix when disabled. Never serialize tail padding.
+enum { STICK_OFFSET=offsetof(UiSettings,swap_sticks), SETTINGS_BYTES=STICK_OFFSET+1 };
+_Static_assert(STICK_OFFSET==32,"Preserve the previous MPS2 layout");
 static bool read_current_settings(const char *path){
     FILE *file=fopen(path,"rb");
     if(!file)return false;
     UiSettings s=ui_settings;char tag[4];
+    s.swap_sticks=0;
     bool ok=fread(tag,1,sizeof tag,file)==sizeof tag && !memcmp(tag,"MPS2",4);
-    size_t bytes=ok?fread(&s,1,sizeof s,file):0;
-    ok=ok && (bytes==sizeof s || bytes==offsetof(UiSettings,gyro_bias) || bytes==offsetof(UiSettings,gyro_deadzone) || bytes==offsetof(UiSettings,voice)) && fgetc(file)==EOF && valid_settings(&s);
+    size_t bytes=ok?fread(&s,1,SETTINGS_BYTES,file):0;
+    ok=ok && (bytes==SETTINGS_BYTES || bytes==STICK_OFFSET || bytes==offsetof(UiSettings,gyro_bias) || bytes==offsetof(UiSettings,gyro_deadzone) || bytes==offsetof(UiSettings,voice)) && fgetc(file)==EOF && valid_settings(&s);
     fclose(file);
     if(ok){ui_settings=s;gyro_set_bias(s.gyro_bias);}
     return ok;
@@ -350,7 +354,7 @@ enum Page { ROOT, DIFFICULTY, OPTIONS, SETS, CONTROLS, MOVE, COMBAT, WEAPONS, GE
 enum Action { PRESET,RESUME,TRAIN,NEWGAME,LEAVE,BACK,SUB,CHANGE,INFO,BONUS,AUTHORED,ANIMATIONS,CALIBRATE,QUICKSAVE,QUICKLOAD };
 typedef struct {const char *name;int action,argument;} Entry;
 typedef struct {const char *name;const Entry *list;int count;enum Page parent;} PageDef;
-enum Setting { DEAD,VOLUME,MUSIC,INVERT,TIPS,RETICLE,AUTOAIM,LOCK,AUTOSWITCH,SLOW_ASSIST,RECENTER,QUICKAIM,GYRO_AIM,GYRO_HORIZONTAL,GYRO_VERTICAL,STICK_X,STICK_Y,TOUCH_X,TOUCH_Y,VOICE,GYRO_DEADZONE };
+enum Setting { DEAD,VOLUME,MUSIC,INVERT,TIPS,RETICLE,AUTOAIM,LOCK,AUTOSWITCH,SLOW_ASSIST,RECENTER,QUICKAIM,GYRO_AIM,GYRO_HORIZONTAL,GYRO_VERTICAL,STICK_X,STICK_Y,TOUCH_X,TOUCH_Y,VOICE,GYRO_DEADZONE,SWAP_STICKS };
 enum { ROOT_QUICKSAVE=8, ROOT_QUICKLOAD };
 static const Entry root[]={
     {MP_TEXT("Продолжить","Continue"),RESUME,0},{MP_TEXT("Обучение","Tutorial"),SUB,TRAIN_MENU},{MP_TEXT("Новая игра","New Game"),SUB,DIFFICULTY},{MP_TEXT("Загрузка","Load Game"),SUB,LOAD_SLOTS},
@@ -365,7 +369,8 @@ static const Entry options[]={
     {MP_TEXT("Управление","Controls"),SUB,CONTROLS},{MP_TEXT("Схемы управления","Presets"),SUB,SETS},
     {MP_TEXT("Анимации персонажа","Character Animations"),ANIMATIONS,0}};
 static const Entry sets[]={{MP_TEXT("1   Стандарт","1   Standard"),PRESET,0},{MP_TEXT("2   Левша","2   Left-Handed"),PRESET,1},{MP_TEXT("3   Кнопки X / Y","3   Swap X / Y"),PRESET,2},{MP_TEXT("4   Левша и X / Y","4   Left-Handed + X / Y"),PRESET,3}};
-static const Entry controls[]={{MP_TEXT("Движение","Movement"),SUB,MOVE},{MP_TEXT("Бой и камера","Combat and Camera"),SUB,COMBAT},{MP_TEXT("Оружие","Weapons"),SUB,WEAPONS},{MP_TEXT("Гироскоп","Gyroscope"),SUB,GYRO_MENU},{MP_TEXT("Чувствительность","Aim Sensitivity"),SUB,AIM_MENU}};
+static const Entry controls[]={{MP_TEXT("Движение","Movement"),SUB,MOVE},{MP_TEXT("Бой и камера","Combat and Camera"),SUB,COMBAT},{MP_TEXT("Оружие","Weapons"),SUB,WEAPONS},{MP_TEXT("Гироскоп","Gyroscope"),SUB,GYRO_MENU},{MP_TEXT("Чувствительность","Aim Sensitivity"),SUB,AIM_MENU},
+    {MP_TEXT("Поменять стики местами","Swap Sticks"),CHANGE,SWAP_STICKS}};
 static const Entry gyro_options[]={{MP_TEXT("Управление наклоном","Tilt to Aim"),CHANGE,GYRO_AIM},
     {MP_TEXT("Чувствительность","Sensitivity"),SUB,GYRO_SENSITIVITY},
     {MP_TEXT("Мёртвая зона","Dead Zone"),CHANGE,GYRO_DEADZONE},
@@ -397,6 +402,7 @@ static uint8_t *setting(int id) {
     switch(id){case DEAD:return &ui_settings.deadzone;case VOLUME:return &ui_settings.volume;case MUSIC:return &ui_settings.music;case RETICLE:return &ui_settings.reticle;
     case AUTOAIM:return &ui_settings.autoaim;case LOCK:return &ui_settings.lock;case AUTOSWITCH:return &ui_settings.autoswitch;
     case SLOW_ASSIST:return &ui_settings.slow_assist;case RECENTER:return &ui_settings.recenter;case QUICKAIM:return &ui_settings.quickaim;case INVERT:return &ui_settings.inverted;
+    case SWAP_STICKS:return &ui_settings.swap_sticks;
     case GYRO_AIM:return &ui_settings.gyro;
     case GYRO_HORIZONTAL:return &ui_settings.gyro_horizontal;
     case GYRO_VERTICAL:return &ui_settings.gyro_vertical;
@@ -412,7 +418,8 @@ static void write_settings(void){
     if(!settings_dirty)return;
     FILE *file=fopen(config_temp,"wb");
     if(!file)return;
-    bool ok=fwrite("MPS2",1,4,file)==4 && fwrite(&ui_settings,sizeof ui_settings,1,file)==1;
+    size_t bytes=ui_settings.swap_sticks?SETTINGS_BYTES:STICK_OFFSET;
+    bool ok=fwrite("MPS2",1,4,file)==4 && fwrite(&ui_settings,1,bytes,file)==bytes;
     if(fclose(file))ok=false;
     if(ok && !rename(config_temp,config))settings_dirty=false;
 }
@@ -446,6 +453,18 @@ static bool change(int id,int step){
 }
 static uint32_t swap_keys(uint32_t keys,uint32_t a,uint32_t b) {
     return (keys&~(a|b))|((keys&a)?b:0)|((keys&b)?a:0);
+}
+static bool swapped_sticks(void){return new_model && ui_settings.swap_sticks;}
+static float pad_axis(int value){
+    int dead=5+10*ui_settings.deadzone;
+    if(abs(value)<=dead)return 0;
+    return copysignf(fminf(1,(abs(value)-dead)/(150.f-dead)),value);
+}
+GameSticks ui_game_sticks(int pad_x,int pad_y,int stick_x,int stick_y){
+    // Filter each physical device before assigning movement and camera roles.
+    float px=pad_axis(pad_x),py=pad_axis(pad_y);
+    float sx=cstick_axis(stick_x,ui_settings.deadzone),sy=cstick_axis(stick_y,ui_settings.deadzone);
+    return swapped_sticks()?(GameSticks){sx,sy,px,py}:(GameSticks){px,py,sx,sy};
 }
 bool ui_touch_shortcuts(void) {return false;}
 bool ui_touch_slow(void){return true;}
@@ -494,6 +513,7 @@ static void refresh_slots(void) {
     fclose(file);
 }
 static int menu_entries(enum Page page){
+    if(page==CONTROLS && !new_model)return pages[CONTROLS].count-1;
     if(page==LOAD_SLOTS)return SAVE_COUNT+slot_valid[SAVE_TRAINING]+slot_valid[SAVE_BONUS];
     return pages[page].count;
 }
@@ -511,6 +531,7 @@ static bool select_save(unsigned slot){
     ui_save_slot=slot;return true;
 }
 static const char *binding_label(const Entry *e) {
+    if(e==&movement[0] && swapped_sticks())return MP_TEXT("Движение   /   C-Stick","Move   /   C-Stick");
     if(!strcmp(e->name,"Bullet Time   /   ZL") && !new_model)return MP_TEXT("Bullet Time   /   экран","Bullet Time   /   Touch Screen");
     if(!strcmp(e->name,MP_TEXT("Выстрел   /   R","Fire   /   R")) && (ui_settings.scheme&1))return MP_TEXT("Выстрел   /   L","Fire   /   L");
     if(!strcmp(e->name,MP_TEXT("Перезарядка   /   X","Reload   /   X")) && (ui_settings.scheme&2))return MP_TEXT("Перезарядка   /   Y","Reload   /   Y");
@@ -523,7 +544,9 @@ static void control_help(enum Page page,const Entry *entry) {
     if(page==WEAPONS) detail=(ui_settings.scheme&2)?MP_TEXT("X   Сменить оружие","X   Change Weapon"):MP_TEXT("Y   Сменить оружие","Y   Change Weapon");
     if(entry->argument==1) detail=MP_TEXT("Коснитесь кнопки «Присесть»","Tap Crouch on the touch screen");
     if(entry->argument==2) detail=new_model?MP_TEXT("ZL: вкл./выкл. без прыжка. Или шкала BT","ZL toggles slow motion"):MP_TEXT("Коснитесь шкалы Bullet Time","Tap the Bullet Time meter");
-    if(entry->argument==3) detail=(ui_settings.scheme&1)?MP_TEXT("Наклоните Circle Pad и нажмите R","Move and press R"):MP_TEXT("Наклоните Circle Pad и нажмите L","Move and press L");
+    if(entry==&movement[0] && new_model)detail=swapped_sticks()?MP_TEXT("Обзор   /   Circle Pad","Look   /   Circle Pad"):MP_TEXT("Обзор   /   C-Stick","Look   /   C-Stick");
+    if(entry->argument==3 && swapped_sticks())detail=(ui_settings.scheme&1)?MP_TEXT("Наклоните C-Stick и нажмите R","Move and press R"):MP_TEXT("Наклоните C-Stick и нажмите L","Move and press L");
+    else if(entry->argument==3) detail=(ui_settings.scheme&1)?MP_TEXT("Наклоните Circle Pad и нажмите R","Move and press R"):MP_TEXT("Наклоните Circle Pad и нажмите L","Move and press L");
     if(entry->argument==4) detail=MP_TEXT("A   Сменить увеличение прицела","A   Change scope magnification");
     heading(pages[page].name);back_button();
     wrap_px(10,164,310,17,binding_label(entry),2,20,WHITE);
@@ -565,6 +588,7 @@ static TouchRect entry_rect(enum Page page,int row,bool paused){
         if((!paused && row==7) || (paused && row==2))return (TouchRect){163,202,147,30};
         return (TouchRect){0};
     }
+    if(page==CONTROLS && new_model && row>=4)return (TouchRect){10,152+44*(row-4),300,39};
     if(page==OPTIONS && row==6)
         return paused?(TouchRect){10,205,300,30}:(TouchRect){0};
     if(page==AIM_MENU || page==GYRO_SENSITIVITY)return (TouchRect){10,46+82*row,300,76};
@@ -700,7 +724,12 @@ static void draw_menu(enum Page page,int selected,int top,bool paused,int card){
         }
         unsigned value=*setting(e->argument),maximum=setting_max(e->argument);
         bool compact=page==GENERAL || page==COMBAT || (page==GYRO_MENU && k==0) || (page==SOUND && e->argument==VOICE);
-        text_px(r.x+9,r.y+3,compact?15:14,name,color,r.x+r.w-(compact?66:maximum?82:10));
+        if(e->argument==SWAP_STICKS){
+            text_px(r.x+9,r.y+1,15,name,color,r.x+r.w-60);
+            const char *roles=value?MP_TEXT("Движение C-Stick   /   Обзор Circle Pad","Move C-Stick   /   Look Circle Pad"):
+                                    MP_TEXT("Движение Circle Pad   /   Обзор C-Stick","Move Circle Pad   /   Look C-Stick");
+            text_px(r.x+9,r.y+21,12,roles,PAPER,r.x+r.w-55);
+        }else text_px(r.x+9,r.y+3,compact?15:14,name,color,r.x+r.w-(compact?66:maximum?82:10));
         if(maximum){
             char text[24];
             if(e->argument==GYRO_DEADZONE)snprintf(text,sizeof text,"%u.%u dps",value/2,(value%2)*5);

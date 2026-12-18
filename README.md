@@ -2,9 +2,9 @@
 
 **MaxPayn3DS** is a fan-made native Max Payne port for **Old 3DS and New 3DS**, playable through the Homebrew Launcher. You need your own supported Xbox copy.
 
-**0.4.1** recognizes more Xbox disc layouts and compatible executable revisions. Place one ISO, XISO or MDF beside the installer with its original filename. [Full changelog](CHANGELOG.md) · [Graphics roadmap](docs/graphics-roadmap.md)
+**0.4.2** adds an optional stick swap on New 3DS. You can now move with the C-Stick and aim with the Circle Pad. [Full changelog](CHANGELOG.md) · [Graphics roadmap](docs/graphics-roadmap.md)
 
-[Download 0.4.1](https://github.com/regularfoot/MaxPayn3DS/archive/refs/tags/v0.4.1.zip) · [Build on Windows or macOS](#easy-build--windows-and-macos)
+[Download 0.4.2](https://github.com/regularfoot/MaxPayn3DS/archive/refs/tags/v0.4.2.zip) · [Build on Windows or macOS](#easy-build--windows-and-macos)
 
 ![MaxPayn3DS — a comic portrait of Max beside subway and shoot-dodge gameplay screenshots](docs/maxpayn3ds-poster.png)
 
@@ -15,6 +15,8 @@ This project is intended for personal use with data from your own copy of Max Pa
 The upper screen shows the third-person campaign, with optional stereoscopic 3D controlled by the console's slider. Move with the Circle Pad, slow down a firefight with Bullet Time, and press **L** while moving to shoot-dodge. The lower screen keeps health, ammunition, the Bullet Time meter, and your objective in view. Tap the weapon panel at the upper right to choose a weapon. The lower-left buttons control crouching and Bullet Time. The full-width objective strip supports two lines, and the enlarged health silhouette keeps its original proportions. Max's journal is available from the pause menu.
 
 On **Old 3DS**, aim with the D-Pad or drag the stylus across the touch screen. Tap the Bullet Time meter to activate slow motion. On **New 3DS**, the C-Stick adds camera control and **ZL** toggles Bullet Time. The D-Pad and stylus also work on New 3DS.
+
+On **New 3DS**, enable **Options → Controls → Swap Sticks** to move with the C-Stick and aim with the Circle Pad. You can switch during a pause. The choice is saved and only affects gameplay. Old 3DS keeps the standard layout even when using the same SD card.
 
 From the main menu, choose **New Game** to start the campaign or **Tutorial** to try the controls. The campaign supports autosaves and manual save slots. At the top of the pause menu, tap **Quicksave** or press **X** to write the quicksave slot. Tap **Quickload** or press **Y** to load it. You can also select either command with the D-Pad and **A**.
 
@@ -98,7 +100,7 @@ do not require administrator privileges or change system Python. Neither a
 compiler nor the 3DS SDK needs to be installed by the player: audited precompiled
 port code is included as a build input, without any Xbox resources.
 
-**Updating to 0.4.1** is optional for anyone already playing 0.4.0. Gameplay and the save format are unchanged. If you are updating from an older release, keep your saves and settings. Extract the new release into a fresh folder and run the launcher with your disc image to regenerate textures, effects and comic timings. Replace only the game’s `.3dsx` and `.smdh` files on the SD card. Keep your saves and settings in `3ds/maxpayne/`. No original game data is included or downloaded by the scripts.
+**Updating to 0.4.2** preserves existing saves and settings. Extract the new release into a fresh folder and run the launcher with your disc image. Replace only the game’s `.3dsx` and `.smdh` files on the SD card. Keep your saves and settings in `3ds/maxpayne/`. No original game data is included or downloaded by the scripts.
 
 <a id="build-and-install"></a>
 

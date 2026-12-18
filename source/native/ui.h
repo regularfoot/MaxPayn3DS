@@ -13,7 +13,10 @@ typedef struct {
     unsigned char voice;
     unsigned char gyro_deadzone; // 0..10 half-degrees per second
     int16_t gyro_bias[3]; // Calibrated sensor zero in milli-degrees per second
+    uint8_t swap_sticks;
 } UiSettings;
+typedef struct { float x,z,turn,pitch; } GameSticks;
+GameSticks ui_game_sticks(int pad_x,int pad_y,int stick_x,int stick_y);
 extern UiSettings ui_settings;
 bool ui_touch_shortcuts(void);
 bool ui_touch_slow(void);

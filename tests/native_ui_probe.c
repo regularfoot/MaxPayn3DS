@@ -193,6 +193,41 @@ static void submenu_checks(void){
     assert(ui_settings.stick_horizontal==MIN_PERCENT && !ui_settings.gyro);
     ui_settings.stick_horizontal=horizontal;ui_settings.gyro=gyro;
 }
+static void stick_checks(void){
+    UiSettings original=ui_settings;
+    assert(!ui_settings.swap_sticks);
+    new_model=true;
+    assert(menu_entries(CONTROLS)==6 && controls[5].argument==SWAP_STICKS);
+    GameSticks standard=ui_game_sticks(150,-80,24,-150);
+    assert(standard.x==1 && standard.z<0 && standard.turn==0 && standard.pitch==-1);
+    // Title menu, touch the full-width switch.
+    step=steps=0;tap(230,172);tap(50,165);tap(270,212);
+    assert(menu_loop(false,false,NULL,NULL)==UI_EXIT && swapped_sticks());
+    GameSticks swapped=ui_game_sticks(150,-80,24,-150);
+    assert(swapped.x==standard.turn && swapped.z==standard.pitch);
+    assert(swapped.turn==standard.x && swapped.pitch==standard.z);
+    assert(strstr(binding_label(&movement[0]),"C-Stick"));
+    assert(ui_game_sticks(0,0,20,-20).x==0 && ui_game_sticks(0,0,20,-20).z==0);
+    const char *path=config,*temp=config_temp;
+    config="stick-test.bin";config_temp="stick-test.tmp";
+    write_settings();assert(!settings_dirty);
+    ui_settings.swap_sticks=0;
+    assert(read_current_settings(config) && swapped_sticks());
+    new_model=false;
+    assert(menu_entries(CONTROLS)==5 && !swapped_sticks());
+    assert(ui_game_sticks(150,0,0,0).x==1 && ui_settings.swap_sticks==1);
+    assert(strstr(binding_label(&movement[0]),"Circle Pad"));
+    // Pause menu, reach the switch by D-Pad and toggle with A.
+    new_model=true;step=steps=0;tap(50,165);tap(50,165);
+    for(int i=0;i<3;i++){inputs[steps++]=KEY_DDOWN;inputs[steps++]=0;}
+    inputs[steps++]=KEY_A;
+    assert(menu_loop(true,false,NULL,NULL)==UI_EXIT && !swapped_sticks());
+    write_settings();assert(!settings_dirty);
+    ui_settings.swap_sticks=1;
+    assert(read_current_settings(config) && !swapped_sticks());
+    remove(config);config=path;config_temp=temp;
+    ui_settings=original;new_model=false;
+}
 int main(void){
     assert(ui_init(NULL,false));
     // Both alphabets retain partial edge coverage at every native font size.
@@ -279,16 +314,17 @@ int main(void){
     }
     // New and both older MPS2 sizes preserve existing controls and voice.
     UiSettings original=ui_settings;
-    const size_t sizes[]={offsetof(UiSettings,voice),offsetof(UiSettings,gyro_deadzone),offsetof(UiSettings,gyro_bias),sizeof(UiSettings)};
-    for(unsigned version=0;version<4;version++){
-        UiSettings saved=original;saved.gyro_deadzone=8;saved.gyro_bias[0]=1500;saved.gyro_bias[1]=-2500;
+    const size_t sizes[]={offsetof(UiSettings,voice),offsetof(UiSettings,gyro_deadzone),offsetof(UiSettings,gyro_bias),STICK_OFFSET,SETTINGS_BYTES};
+    for(unsigned version=0;version<5;version++){
+        UiSettings saved=original;saved.swap_sticks=1;saved.gyro_deadzone=8;saved.gyro_bias[0]=1500;saved.gyro_bias[1]=-2500;
         FILE *f=fopen("ui-settings-roundtrip.tmp","wb");assert(f);
         assert(fwrite("MPS2",1,4,f)==4 && fwrite(&saved,1,sizes[version],f)==sizes[version]);fclose(f);
         ui_settings=original;ui_settings.gyro_deadzone=GYRO_DEADZONE_DEFAULT;
         assert(read_current_settings("ui-settings-roundtrip.tmp"));
+        assert(ui_settings.swap_sticks==(version==4));
         assert(ui_settings.gyro_deadzone==(version>=2?8:GYRO_DEADZONE_DEFAULT));
         assert(ui_settings.stick_horizontal==original.stick_horizontal && ui_settings.voice==original.voice);
-        assert(ui_settings.gyro_bias[0]==(version==3?1500:0) && applied_bias[1]==(version==3?-2500:0));
+        assert(ui_settings.gyro_bias[0]==(version>=3?1500:0) && applied_bias[1]==(version>=3?-2500:0));
         remove("ui-settings-roundtrip.tmp");
     }
     ui_settings=original;
@@ -306,6 +342,7 @@ int main(void){
     assert(read_current_settings("ui-settings-migration.tmp"));remove("ui-settings-migration.tmp");
     assert(ui_settings.stick_horizontal==175 && ui_settings.voice==preferred);
     assert(change(VOICE,1) && ui_settings.voice!=preferred);
+    stick_checks();
     navigation_checks();
     quicksave_checks();
     submenu_checks();
