@@ -18,6 +18,8 @@ On **Old 3DS**, aim with the D-Pad or drag the stylus across the touch screen. T
 
 On **New 3DS**, enable **Options → Controls → Swap Sticks** to move with the C-Stick and aim with the Circle Pad. You can switch during a pause. The choice is saved and only affects gameplay. Old 3DS keeps the standard layout even when using the same SD card.
 
+On either model, select **Options → Presets → 5 Turok Style** to move with **X** (forward), **B** (back), **Y** (left) and **A** (right) while aiming with the **Circle Pad**. Press **L** to fire and **R** while moving to shoot-dodge. Use the D-Pad **Up** to interact or change scope zoom, **Right** to reload, **Left** to change weapons and **Down** to jump. Tap the Bullet Time meter to toggle slow motion. Switching back to another preset restores your previous Swap Sticks preference.
+
 From the main menu, choose **New Game** to start the campaign or **Tutorial** to try the controls. The campaign supports autosaves and manual save slots. At the top of the pause menu, tap **Quicksave** or press **X** to write the quicksave slot. Tap **Quickload** or press **Y** to load it. You can also select either command with the D-Pad and **A**.
 
 ### Graphics and aiming

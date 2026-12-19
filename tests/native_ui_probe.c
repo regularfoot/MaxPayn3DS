@@ -133,6 +133,11 @@ static void navigation_checks(void){
     column=0;assert(menu_move(SETS,0,KEY_DDOWN,false,&column)==2);
     assert(menu_move(SETS,2,KEY_DRIGHT,false,&column)==3);
     assert(menu_move(SETS,3,KEY_DUP,false,&column)==1);
+    for(int i=2;i<=3;i++){
+        column=0;
+        assert(menu_move(SETS,i,KEY_DDOWN,false,&column)==TUROK);
+        assert(menu_move(SETS,TUROK,KEY_DUP,false,&column)==i);
+    }
     column=0;assert(menu_move(SAVE_SLOTS,3,KEY_DDOWN,false,&column)==4);
     assert(menu_move(SAVE_SLOTS,4,KEY_DUP,false,&column)==3);
     assert(menu_move(SAVE_SLOTS,0,KEY_DUP,false,&column)==0);
@@ -198,16 +203,16 @@ static void stick_checks(void){
     assert(!ui_settings.swap_sticks);
     new_model=true;
     assert(menu_entries(CONTROLS)==6 && controls[5].argument==SWAP_STICKS);
-    GameSticks standard=ui_game_sticks(150,-80,24,-150);
+    GameSticks standard=ui_game_sticks(0,150,-80,24,-150);
     assert(standard.x==1 && standard.z<0 && standard.turn==0 && standard.pitch==-1);
     // Title menu, touch the full-width switch.
     step=steps=0;tap(230,172);tap(50,165);tap(270,212);
     assert(menu_loop(false,false,NULL,NULL)==UI_EXIT && swapped_sticks());
-    GameSticks swapped=ui_game_sticks(150,-80,24,-150);
+    GameSticks swapped=ui_game_sticks(0,150,-80,24,-150);
     assert(swapped.x==standard.turn && swapped.z==standard.pitch);
     assert(swapped.turn==standard.x && swapped.pitch==standard.z);
     assert(strstr(binding_label(&movement[0]),"C-Stick"));
-    assert(ui_game_sticks(0,0,20,-20).x==0 && ui_game_sticks(0,0,20,-20).z==0);
+    assert(ui_game_sticks(0,0,0,20,-20).x==0 && ui_game_sticks(0,0,0,20,-20).z==0);
     const char *path=config,*temp=config_temp;
     config="stick-test.bin";config_temp="stick-test.tmp";
     write_settings();assert(!settings_dirty);
@@ -215,7 +220,7 @@ static void stick_checks(void){
     assert(read_current_settings(config) && swapped_sticks());
     new_model=false;
     assert(menu_entries(CONTROLS)==5 && !swapped_sticks());
-    assert(ui_game_sticks(150,0,0,0).x==1 && ui_settings.swap_sticks==1);
+    assert(ui_game_sticks(0,150,0,0,0).x==1 && ui_settings.swap_sticks==1);
     assert(strstr(binding_label(&movement[0]),"Circle Pad"));
     // Pause menu, reach the switch by D-Pad and toggle with A.
     new_model=true;step=steps=0;tap(50,165);tap(50,165);
@@ -225,6 +230,30 @@ static void stick_checks(void){
     write_settings();assert(!settings_dirty);
     ui_settings.swap_sticks=1;
     assert(read_current_settings(config) && !swapped_sticks());
+    for(int model=0;model<2;model++){
+        new_model=model;
+        ui_settings.scheme=0;
+        ui_settings.swap_sticks=1;
+        step=steps=0;tap(230,172);tap(230,165);tap(160,170);
+        assert(menu_loop(false,false,NULL,NULL)==UI_EXIT && turok());
+        assert(menu_entries(CONTROLS)==5 && !swapped_sticks());
+        assert(ui_game_keys(KEY_A|KEY_B|KEY_X|KEY_Y)==0);
+        assert(ui_game_keys(KEY_X|KEY_R)==KEY_L);
+        assert(ui_game_keys(KEY_L)==KEY_R);
+        assert(ui_game_keys(KEY_X|KEY_L|KEY_R)==(KEY_R|KEY_L));
+        assert(strstr(binding_label(&movement[5]),"/ R"));
+        assert(ui_game_keys(KEY_DUP)==KEY_A && ui_game_keys(KEY_DDOWN)==KEY_B);
+        assert(ui_game_keys(KEY_DRIGHT)==KEY_X && ui_game_keys(KEY_DLEFT)==KEY_Y);
+        GameSticks diagonal=ui_game_sticks(KEY_X|KEY_Y,150,-150,150,150);
+        assert(diagonal.x<-.7f && diagonal.z>.7f && diagonal.turn==1 && diagonal.pitch==-1);
+        assert(fabsf(diagonal.x*diagonal.x+diagonal.z*diagonal.z-1)<.001f);
+        GameSticks opposite=ui_game_sticks(KEY_A|KEY_Y|KEY_B|KEY_X,0,0,150,150);
+        assert(!opposite.x && !opposite.z && !opposite.turn && !opposite.pitch);
+        assert(ui_game_sticks(KEY_A,0,0,0,0).x==1 && ui_game_sticks(KEY_B,0,0,0,0).z==-1);
+        write_settings();ui_settings.scheme=0;
+        assert(read_current_settings(config) && turok());
+        ui_settings.scheme=0;assert(swapped_sticks()==new_model);
+    }
     remove(config);config=path;config_temp=temp;
     ui_settings=original;new_model=false;
 }

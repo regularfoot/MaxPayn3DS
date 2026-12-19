@@ -2484,6 +2484,7 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
                 if(!seconds){player->dead=true;player->hp=0;hud_dirty=true;continue;}
             }
         }
+        u32 physical_buttons=held;
         down=ui_game_keys(down);held=ui_game_keys(held);
         if(journal_state.seconds>0){
             journal_state.seconds=fmaxf(0,journal_state.seconds-real);
@@ -2572,7 +2573,7 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
            guns[inventory.equipped].capacity && spare_rounds(inventory.equipped))
             pending_reload=inventory.equipped;
         circlePosition move={0},look={0};hidCircleRead(&move);hidCstickRead(&look);
-        GameSticks sticks=ui_game_sticks(move.dx,move.dy,look.dx,look.dy);
+        GameSticks sticks=ui_game_sticks(physical_buttons,move.dx,move.dy,look.dx,look.dy);
         styles[0].manual_turn=0;
         float x=player_input?sticks.x:0,z=player_input?sticks.z:0;
         bool focused=false;

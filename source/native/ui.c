@@ -231,13 +231,15 @@ bool ui_title(void) {return load_top("romfs:/menu.565");}
 static bool valid_percent(unsigned percent,unsigned max){
     return percent>=MIN_PERCENT && percent<=max && percent%STEP_PERCENT==0;
 }
+enum { TUROK=4 };
+static bool turok(void){return ui_settings.scheme==TUROK;}
 static bool valid_settings(const UiSettings *s){
     return s->swap_sticks<2 && valid_percent(s->gyro_horizontal,GYRO_MAX_PERCENT) && valid_percent(s->gyro_vertical,GYRO_MAX_PERCENT) &&
         valid_percent(s->stick_horizontal,AIM_MAX_PERCENT) && valid_percent(s->stick_vertical,AIM_MAX_PERCENT) &&
         valid_percent(s->touch_horizontal,AIM_MAX_PERCENT) && valid_percent(s->touch_vertical,AIM_MAX_PERCENT) &&
         abs(s->gyro_bias[0])<=10000 && abs(s->gyro_bias[1])<=10000 && abs(s->gyro_bias[2])<=10000 &&
         s->gyro_deadzone<=GYRO_DEADZONE_MAX && s->world_textures<=3 && s->sky_textures<=4 && s->voice<2 &&
-        s->gyro<2 && s->scheme<4 && s->reticle<3 && s->autoaim<2 && s->lock<2 && s->autoswitch<2 &&
+        s->gyro<2 && s->scheme<=TUROK && s->reticle<3 && s->autoaim<2 && s->lock<2 && s->autoswitch<2 &&
         s->slow_assist<2 && s->recenter<2 && s->quickaim<2 && s->horizontal<=4 && s->vertical<=4 && s->deadzone<=4 &&
         s->volume<=4 && s->inverted<=1 && s->tips<=1 && s->music<=4;
 }
@@ -368,7 +370,7 @@ static const Entry options[]={
     {MP_TEXT("Игра","Gameplay"),SUB,GENERAL},{MP_TEXT("Звук","Sound"),SUB,SOUND},
     {MP_TEXT("Управление","Controls"),SUB,CONTROLS},{MP_TEXT("Схемы управления","Presets"),SUB,SETS},
     {MP_TEXT("Анимации персонажа","Character Animations"),ANIMATIONS,0}};
-static const Entry sets[]={{MP_TEXT("1   Стандарт","1   Standard"),PRESET,0},{MP_TEXT("2   Левша","2   Left-Handed"),PRESET,1},{MP_TEXT("3   Кнопки X / Y","3   Swap X / Y"),PRESET,2},{MP_TEXT("4   Левша и X / Y","4   Left-Handed + X / Y"),PRESET,3}};
+static const Entry sets[]={{MP_TEXT("1   Стандарт","1   Standard"),PRESET,0},{MP_TEXT("2   Левша","2   Left-Handed"),PRESET,1},{MP_TEXT("3   Кнопки X / Y","3   Swap X / Y"),PRESET,2},{MP_TEXT("4   Левша и X / Y","4   Left-Handed + X / Y"),PRESET,3},{"5   Turok Style",PRESET,TUROK}};
 static const Entry controls[]={{MP_TEXT("Движение","Movement"),SUB,MOVE},{MP_TEXT("Бой и камера","Combat and Camera"),SUB,COMBAT},{MP_TEXT("Оружие","Weapons"),SUB,WEAPONS},{MP_TEXT("Гироскоп","Gyroscope"),SUB,GYRO_MENU},{MP_TEXT("Чувствительность","Aim Sensitivity"),SUB,AIM_MENU},
     {MP_TEXT("Поменять стики местами","Swap Sticks"),CHANGE,SWAP_STICKS}};
 static const Entry gyro_options[]={{MP_TEXT("Управление наклоном","Tilt to Aim"),CHANGE,GYRO_AIM},
@@ -454,21 +456,38 @@ static bool change(int id,int step){
 static uint32_t swap_keys(uint32_t keys,uint32_t a,uint32_t b) {
     return (keys&~(a|b))|((keys&a)?b:0)|((keys&b)?a:0);
 }
-static bool swapped_sticks(void){return new_model && ui_settings.swap_sticks;}
+static bool swapped_sticks(void){return new_model && !turok() && ui_settings.swap_sticks;}
 static float pad_axis(int value){
     int dead=5+10*ui_settings.deadzone;
     if(abs(value)<=dead)return 0;
     return copysignf(fminf(1,(abs(value)-dead)/(150.f-dead)),value);
 }
-GameSticks ui_game_sticks(int pad_x,int pad_y,int stick_x,int stick_y){
+GameSticks ui_game_sticks(uint32_t buttons,int pad_x,int pad_y,int stick_x,int stick_y){
     // Filter each physical device before assigning movement and camera roles.
     float px=pad_axis(pad_x),py=pad_axis(pad_y);
+    if(turok()){
+        float x=!!(buttons&KEY_A)-!!(buttons&KEY_Y);
+        float z=!!(buttons&KEY_X)-!!(buttons&KEY_B);
+        float scale=x && z ? .70710678f : 1.f;
+        return (GameSticks){x*scale,z*scale,px,py};
+    }
     float sx=cstick_axis(stick_x,ui_settings.deadzone),sy=cstick_axis(stick_y,ui_settings.deadzone);
     return swapped_sticks()?(GameSticks){sx,sy,px,py}:(GameSticks){px,py,sx,sy};
 }
 bool ui_touch_shortcuts(void) {return false;}
 bool ui_touch_slow(void){return true;}
 uint32_t ui_game_keys(uint32_t keys) {
+    if(turok()){
+        // Map physical inputs once, before gameplay interprets the standard actions.
+        uint32_t actions=keys&~(KEY_A|KEY_B|KEY_X|KEY_Y|KEY_L|KEY_R|KEY_DUP|KEY_DDOWN|KEY_DLEFT|KEY_DRIGHT);
+        if(keys&(KEY_L|KEY_ZR))actions|=KEY_R;
+        if(keys&KEY_R)actions|=KEY_L;
+        if(keys&KEY_DUP)actions|=KEY_A;
+        if(keys&KEY_DDOWN)actions|=KEY_B;
+        if(keys&KEY_DLEFT)actions|=KEY_Y;
+        if(keys&KEY_DRIGHT)actions|=KEY_X;
+        return actions;
+    }
     if(ui_settings.scheme&1)keys=swap_keys(keys,KEY_L,KEY_R);
     if(ui_settings.scheme&2)keys=swap_keys(keys,KEY_X,KEY_Y);
     if(keys&KEY_ZR)keys|=KEY_R;
@@ -513,7 +532,7 @@ static void refresh_slots(void) {
     fclose(file);
 }
 static int menu_entries(enum Page page){
-    if(page==CONTROLS && !new_model)return pages[CONTROLS].count-1;
+    if(page==CONTROLS && (!new_model || turok()))return pages[CONTROLS].count-1;
     if(page==LOAD_SLOTS)return SAVE_COUNT+slot_valid[SAVE_TRAINING]+slot_valid[SAVE_BONUS];
     return pages[page].count;
 }
@@ -531,6 +550,15 @@ static bool select_save(unsigned slot){
     ui_save_slot=slot;return true;
 }
 static const char *binding_label(const Entry *e) {
+    if(turok()){
+        if(e==&movement[0])return MP_TEXT("Движение / ABXY","Move / ABXY");
+        if(e==&movement[2])return MP_TEXT("Прыжок / Вниз","Jump / Down");
+        if(e==&movement[3])return MP_TEXT("Действие / Вверх","Interact / Up");
+        if(e==&movement[5])return MP_TEXT("Уклонение / R","Shoot-Dodge / R");
+        if(e==&combat[0])return MP_TEXT("Выстрел / L","Fire / L");
+        if(e==&combat[1])return MP_TEXT("Перезарядка / Вправо","Reload / Right");
+        if(e==&weapons[0])return MP_TEXT("Оружие / Влево","Weapon / Left");
+    }
     if(e==&movement[0] && swapped_sticks())return MP_TEXT("Движение   /   C-Stick","Move   /   C-Stick");
     if(!strcmp(e->name,"Bullet Time   /   ZL") && !new_model)return MP_TEXT("Bullet Time   /   экран","Bullet Time   /   Touch Screen");
     if(!strcmp(e->name,MP_TEXT("Выстрел   /   R","Fire   /   R")) && (ui_settings.scheme&1))return MP_TEXT("Выстрел   /   L","Fire   /   L");
@@ -548,6 +576,11 @@ static void control_help(enum Page page,const Entry *entry) {
     if(entry->argument==3 && swapped_sticks())detail=(ui_settings.scheme&1)?MP_TEXT("Наклоните C-Stick и нажмите R","Move and press R"):MP_TEXT("Наклоните C-Stick и нажмите L","Move and press L");
     else if(entry->argument==3) detail=(ui_settings.scheme&1)?MP_TEXT("Наклоните Circle Pad и нажмите R","Move and press R"):MP_TEXT("Наклоните Circle Pad и нажмите L","Move and press L");
     if(entry->argument==4) detail=MP_TEXT("A   Сменить увеличение прицела","A   Change scope magnification");
+    if(turok()){
+        if(entry==&movement[0])detail=MP_TEXT("X вперёд, B назад, Y влево, A вправо. Обзор / Circle Pad","X forward, B back, Y left, A right. Look / Circle Pad");
+        if(entry==&movement[5])detail=MP_TEXT("В движении нажмите R","Move and press R");
+        if(page==WEAPONS)detail=entry==&weapons[6]?MP_TEXT("Вверх / Изменить увеличение","D-Pad Up / Change zoom"):MP_TEXT("Влево / Сменить оружие","D-Pad Left / Change weapon");
+    }
     heading(pages[page].name);back_button();
     wrap_px(10,164,310,17,binding_label(entry),2,20,WHITE);
     wrap_px(10,204,310,13,detail,2,15,PAPER);flush();
@@ -565,6 +598,7 @@ static bool enabled(const Entry *e,bool paused) {
         (e->action!=SUB || e->argument!=LOAD_SLOTS || any_save) && (e->action!=SUB || e->argument!=SAVE_SLOTS || allow_save);}
 enum { ROOT_Y=40, ROOT_PITCH=54, MENU_Y=46, MENU_PITCH=40 };
 static int menu_rows(enum Page page){
+    if(page==SETS)return pages[SETS].count;
     if(page==OPTIONS)return pages[OPTIONS].count;
     if(page==ROOT)return pages[ROOT].count;
     if(page==AIM_MENU || page==GYRO_SENSITIVITY)return 2;
@@ -588,7 +622,8 @@ static TouchRect entry_rect(enum Page page,int row,bool paused){
         if((!paused && row==7) || (paused && row==2))return (TouchRect){163,202,147,30};
         return (TouchRect){0};
     }
-    if(page==CONTROLS && new_model && row>=4)return (TouchRect){10,152+44*(row-4),300,39};
+    if(page==SETS && row==TUROK)return (TouchRect){10,152,300,48};
+    if(page==CONTROLS && new_model && !turok() && row>=4)return (TouchRect){10,152+44*(row-4),300,39};
     if(page==OPTIONS && row==6)
         return paused?(TouchRect){10,205,300,30}:(TouchRect){0};
     if(page==AIM_MENU || page==GYRO_SENSITIVITY)return (TouchRect){10,46+82*row,300,76};

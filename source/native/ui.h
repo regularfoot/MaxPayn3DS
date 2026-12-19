@@ -16,7 +16,7 @@ typedef struct {
     uint8_t swap_sticks;
 } UiSettings;
 typedef struct { float x,z,turn,pitch; } GameSticks;
-GameSticks ui_game_sticks(int pad_x,int pad_y,int stick_x,int stick_y);
+GameSticks ui_game_sticks(uint32_t buttons,int pad_x,int pad_y,int stick_x,int stick_y);
 extern UiSettings ui_settings;
 bool ui_touch_shortcuts(void);
 bool ui_touch_slow(void);

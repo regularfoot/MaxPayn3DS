@@ -188,6 +188,7 @@ static bool play_level(RoomId first,UiChoice *next) {
         if (held&KEY_TOUCH) hidTouchRead(&point);
         TouchAction gesture=touch_update(&touch,held&KEY_TOUCH,point.px,point.py,
             (stance?TOUCH_BIT(TOUCH_CROUCH):0)|TOUCH_BIT(TOUCH_WEAPON)|(ui_touch_shortcuts()?(TOUCH_BIT(TOUCH_WEAPON)|TOUCH_BIT(TOUCH_FIRE)|(stance?TOUCH_BIT(TOUCH_JUMP):0)):0));
+        u32 physical_buttons=held;
         down=ui_game_keys(down);held=ui_game_keys(held);
         uint32_t owned=house && !mission.house.armed?0:1u;
         if(mission.van)owned|=1u<<3;
@@ -239,7 +240,7 @@ static bool play_level(RoomId first,UiChoice *next) {
         circlePosition move={0},look={0};
         hidCircleRead(&move);
         hidCstickRead(&look);
-        GameSticks sticks=ui_game_sticks(move.dx,move.dy,look.dx,look.dy);
+        GameSticks sticks=ui_game_sticks(physical_buttons,move.dx,move.dy,look.dx,look.dy);
         u64 now=svcGetSystemTick();
         float dt=fminf(.05f,(float)(now-previous)/SYSCLOCK_ARM11);
         previous=now;
