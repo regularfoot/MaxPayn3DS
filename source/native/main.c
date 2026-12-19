@@ -484,6 +484,10 @@ static void preload_slots(void *unused){
     for(unsigned i=2;i<=SAVE_BONUS;i++)save_menu_info(i,&header);
 }
 
+#ifdef MP_MINI_CIA
+#include "mini.h"
+#endif
+
 int main(void) {
     u64 begin=svcGetSystemTick();
     // Reserve the larger top buffers before any UI/GPU output is queued.
@@ -497,7 +501,11 @@ int main(void) {
     mkdir("sdmc:/3ds/maxpayne",0777);
     journal=async_log_open("sdmc:/3ds/maxpayne/native.log");
     if(journal)fputs("BUILD " MP_VERSION " touch_ui=1 selectable_voice=1 async_io=1\n",journal);
+#ifdef MP_MINI_CIA
+    bool mounted=mount_game();
+#else
     bool mounted=R_SUCCEEDED(romfsInit());
+#endif
     bool ready=mounted && ui_init((u16*)gfxGetFramebuffer(GFX_BOTTOM,GFX_LEFT,NULL,NULL),enhanced);
     // The retail introduction (including the developer/publisher logos) belongs
     // to application startup, before the menu, rather than each new campaign.
@@ -534,7 +542,11 @@ int main(void) {
         }
     } else {
         consoleInit(GFX_BOTTOM,NULL);
+#ifdef MP_MINI_CIA
+        puts("MaxPayn3DS Mini " EXPECTED_LANG "\nCheck the matching full game at\n" GAME_PATH "\nSTART exits.");
+#else
         puts("Could not load the menu artwork. START exits.");
+#endif
         while(aptMainLoop()){hidScanInput();if(hidKeysDown()&KEY_START) break;gspWaitForVBlank();}
     }
     gyro_close();

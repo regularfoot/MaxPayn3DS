@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.4 — 2026-12-19
+
+- Launch directly from the HOME Menu with the optional Mini CIA, custom icon and antialiased banner.
+- The Windows and macOS installers include the matching English or Russian Mini CIA alongside the full 3DSX. Existing 0.4.3 users can download Mini separately.
+- Mini reads resources from `/3ds/maxpayne/maxpayne.3dsx` and shares saves and settings with HBL. No second copy of the game data is needed.
+
 ## 0.4.3 — 2026-12-19
 
 - Fix the Windows installer stopping at **[11/20] Characters** when looking up character models inside Xbox archives.

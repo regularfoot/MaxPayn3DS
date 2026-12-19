@@ -5,9 +5,11 @@ Double-click `Install-Windows.bat` (64-bit Windows) or `Install-macOS.command`
 image (.iso, .xiso or .mdf) beside the launchers. The filename can vary.
 
 The result is the usual complete `installed/3ds/maxpayne/maxpayne.3dsx`, with
-all game resources embedded, plus `maxpayne.smdh`. Copy the `3ds` folder inside
-`installed` to the SD root. Keep saves and settings. There is no separate data
-file to install and no change to the game's loading, rendering or save code.
+all game resources embedded, plus `maxpayne.smdh` and `MaxPayn3DS-Mini.cia`. Copy the `3ds` folder inside
+`installed` to the SD root. Keep saves and settings. For [HOME Menu](../README.md#home-menu),
+install the included Mini CIA via FBI. Keep the 3DSX at the path above on the SD
+card. Mini reads its data and checks the interface language at startup. HBL
+continues to work without installing Mini.
 
 The launchers download uv 0.13.10 from its official GitHub release, verify the
 archive SHA-256, and install a private Python 3.13 environment in `.installer/`.
@@ -29,8 +31,15 @@ game data are not guaranteed to work.
 without RomFS or Xbox assets. They are not the finished game and should not be
 copied to the console. `code.json` records their hashes and source fingerprint.
 The builder appends and verifies an ordinary embedded level-3 RomFS, producing
-the same self-contained 3DSX format as the manual SDK build. To refresh the code
-inputs after changing native sources, a developer with the SDK installed runs:
+the same self-contained 3DSX format as the manual SDK build. The two Mini CIAs in `code/en` and
+`code/ru` use the same engine compiled with `MP_MINI_CIA`. The installer verifies
+the matching CIA against `code.json` before copying it. Developers refreshing
+both sets of binaries need the SDK and makerom 0.19.0 on PATH (or set `MAKEROM`
+to its executable path). Players need neither tool.
+
+The HOME Menu artwork and sound are in `home/`. The banner uses
+[bannertool](https://github.com/Steveice10/bannertool) and its
+[MIT license](home/bannertool-LICENSE.txt). To rebuild the installer binaries, run
 
 ```sh
 make installer-code

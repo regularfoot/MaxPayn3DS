@@ -10,10 +10,11 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'scripts'))
+from build_cia import verify_package
 from build_image import pack_3dsx
 from bundle_builder_code import source_hash
 from campaign_romfs import Rom
-from install_game import source_image
+from install_game import package_prepared, source_image
 
 
 class BuilderTests(unittest.TestCase):
@@ -127,6 +128,39 @@ class BuilderTests(unittest.TestCase):
                     self.assertEqual(data[:4], b'3DSX')
                     self.assertEqual(struct.unpack_from('<I', data, 40)[0], 0)
                     self.assertLess(len(data), 2 << 20)
+
+    def test_mini_home_menu_packages(self):
+        for locale in ('en', 'ru'):
+            cia = ROOT/'installer/code'/locale/f'MaxPayn3DS-Mini-{locale.upper()}.cia'
+            verify_package(cia, ROOT/'installer/home')
+            self.assertLess(cia.stat().st_size, 1 << 20)
+            data = bytearray(cia.read_bytes())
+            base = sum((struct.unpack_from('<I', data, i)[0]+63) & ~63 for i in (0, 8, 12, 16))
+            with TemporaryDirectory() as scratch:
+                bad = Path(scratch)/'bad.cia'
+                data[base+0x40f] = 64  # Reproduce the broken prototype priority.
+                bad.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, 'priority'):
+                    verify_package(bad, ROOT/'installer/home')
+                data[base+0x40f] = 48
+                struct.pack_into('<II', data, base+0x1b0, 1, 1)
+                bad.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, 'RomFS'):
+                    verify_package(bad, ROOT/'installer/home')
+
+    def test_mini_follows_language_on_reinstall(self):
+        from unittest.mock import patch
+        with TemporaryDirectory() as scratch, patch('install_game.validate_assets'):
+            root = Path(scratch)
+            output = root/'sd'
+            native = root/'native'
+            native.mkdir()
+            for locale in ('en', 'ru'):
+                (native/'language.txt').write_text(locale)
+                package_prepared(ROOT, native, root/'empty', output, locale)
+                selected = ROOT/'installer/code'/locale/f'MaxPayn3DS-Mini-{locale.upper()}.cia'
+                self.assertEqual(list(output.glob('*.cia')), [output/'MaxPayn3DS-Mini.cia'])
+                self.assertEqual((output/'MaxPayn3DS-Mini.cia').read_bytes(), selected.read_bytes())
 
     def test_hbl_language_and_version_match_embedded_icon(self):
         version = (ROOT/'VERSION').read_text().strip()

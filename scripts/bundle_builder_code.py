@@ -15,6 +15,7 @@ def source_hash(root):
 
 
 def bundle(root):
+    from build_cia import build_mini
     manifest={'builder_format':1,'version':(root/'VERSION').read_text().strip(),
               'source_sha256':source_hash(root),'languages':{}}
     for locale in ('en','ru'):
@@ -27,6 +28,8 @@ def bundle(root):
                 if data[:4]!=b'3DSX' or struct.unpack_from('<I',data,40)[0]!=0:
                     raise ValueError('Refusing to distribute a binary containing RomFS/game data')
             target=folder/name;shutil.copyfile(source,target);files[name]=hashlib.sha256(data).hexdigest()
+        mini = build_mini(root, locale)
+        files[mini.name] = hashlib.sha256(mini.read_bytes()).hexdigest()
         manifest['languages'][locale]={'files':files}
     (root/'installer/code.json').write_text(json.dumps(manifest,indent=2)+'\n')
 

@@ -12,7 +12,9 @@ source = root/'source/native'
 code_only = os.getenv('MP_CODE_ONLY') == '1'
 locale = os.getenv('MP_LANG','en') if code_only else language(Path(os.environ.get('GAME_DISC', root/'game')))
 if locale not in ('en','ru'): raise SystemExit('Choose MP_LANG=en or MP_LANG=ru')
-build = root/('build/installer-'+locale if code_only else 'build/native')
+mini = os.getenv('MP_MINI_CIA') == '1'
+if mini and not code_only: raise SystemExit('Mini CIA requires MP_CODE_ONLY=1')
+build = root/'build'/('mini-'+locale if mini else 'installer-'+locale if code_only else 'native')
 assets = root/'build/native-assets'
 sdk = Path(os.environ.get('DEVKITPRO', '/opt/devkitpro')).resolve()
 arm = Path(os.environ.get('DEVKITARM', sdk/'devkitARM')).resolve()
@@ -36,6 +38,8 @@ elf = build/'maxpayne-native.elf'
 flags = ['-O2','-g','-std=gnu11','-Wall','-Wextra','-Werror','-march=armv6k','-mtune=mpcore','-mfpu=vfp',
          '-mfloat-abi=hard','-mtp=soft','-D__3DS__','-mword-relocations','-ffunction-sections','-fdata-sections',
          '-I'+str(build),'-I'+str(sdk/'libctru/include')]
+if mini:
+    flags.append('-DMP_MINI_CIA')
 if locale == 'en':
     flags.append('-DMP_LANGUAGE_EN')
 if (arm/'arm-none-eabi/lib/sysbase.specs').exists():

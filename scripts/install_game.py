@@ -41,7 +41,7 @@ def disc_fingerprint(disc):
 
 def converter_fingerprint(root):
     digest=hashlib.sha256()
-    unchanged_assets={'install_game.py','bundle_builder_code.py','build_image.py','campaign_romfs.py','build_native.py'}
+    unchanged_assets={'install_game.py','build_cia.py','bundle_builder_code.py','build_image.py','campaign_romfs.py','build_native.py'}
     files=[f for f in (root/'scripts').glob('*.py') if f.name not in unchanged_assets]
     files.extend([root/'installer/requirements.txt',root/'installer/sources.json',
                   root/'scripts/particle_atlas_layout.json'])
@@ -203,6 +203,9 @@ def package_prepared(root, native, campaign, destination, locale, disc=None):
     if manifest.get('source_sha256') != source_hash(root):
         raise ValueError('The engine bundle does not match these sources. Download a complete current installer ZIP.')
     engine = manifest['languages'][locale]
+    mini = f'MaxPayn3DS-Mini-{locale.upper()}.cia'
+    if set(engine['files']) != {'engine.bin', 'maxpayne.smdh', mini}:
+        raise ValueError('Missing or unexpected engine files. Extract a complete current installer ZIP.')
     for name, expected in engine['files'].items():
         path = root/'installer/code'/locale/name
         if sha256(path) != expected: raise ValueError('Engine checksum mismatch: '+name)
@@ -214,10 +217,11 @@ def package_prepared(root, native, campaign, destination, locale, disc=None):
     destination.mkdir(parents=True, exist_ok=True)
     print('Building and verifying the complete 3DSX. This can take a few minutes...', flush=True)
     pack_3dsx(files,destination/'maxpayne.3dsx',root/'installer/code'/locale/'engine.bin')
-    for name in engine['files']:
-        if name=='engine.bin':continue
-        temp = destination/(name+'.partial')
-        shutil.copyfile(root/'installer/code'/locale/name, temp); temp.replace(destination/name)
+    # Use one SD filename even if the player switches languages on a rerun.
+    for name, target in [('maxpayne.smdh', 'maxpayne.smdh'), (mini, 'MaxPayn3DS-Mini.cia')]:
+        temp = destination/(target+'.partial')
+        shutil.copyfile(root/'installer/code'/locale/name, temp)
+        temp.replace(destination/target)
     return destination
 
 
@@ -293,7 +297,9 @@ def main(argv=None):
             marker.write_text('ok\n')
     output = package_prepared(root, native, campaign, root/'installed/3ds/maxpayne', locale, disc)
     print('\nReady! Copy the 3ds folder from '+str(output.parents[1])+' to the ROOT of your SD card.\n'
-          'Keep existing saves and settings. The complete game is embedded in maxpayne.3dsx, as in previous builds.', flush=True)
+          'Keep your saves, settings and /3ds/maxpayne/maxpayne.3dsx on the SD card.\n'
+          f'Launch via HBL or install /3ds/maxpayne/MaxPayn3DS-Mini.cia ({locale.upper()}) '
+          'with FBI for HOME Menu. Reinstall Mini after updates.', flush=True)
 
 
 if __name__ == '__main__':

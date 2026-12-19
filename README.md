@@ -1,10 +1,10 @@
 # MaxPayn3DS
 
-**MaxPayn3DS** is a fan-made native Max Payne port for **Old 3DS and New 3DS**, playable through the Homebrew Launcher. You need your own supported Xbox copy.
+**MaxPayn3DS** is a fan-made native Max Payne port for **Old 3DS and New 3DS**, playable from the HOME Menu or the Homebrew Launcher. You need your own supported Xbox copy.
 
-**0.4.3** fixes the Windows installer stopping at **[11/20] Characters**. If you hit this error, extract the new ZIP into a fresh folder and run the installer again with the same Xbox image. [Full changelog](CHANGELOG.md) · [Graphics roadmap](docs/graphics-roadmap.md)
+**0.4.4** adds an optional [Mini CIA](#home-menu) with a custom icon and banner. Launch directly from the HOME Menu and keep a single copy of the game data on your SD card. [Full changelog](CHANGELOG.md) · [Graphics roadmap](docs/graphics-roadmap.md)
 
-[Download 0.4.3](https://github.com/regularfoot/MaxPayn3DS/archive/refs/tags/v0.4.3.zip) · [Build on Windows or macOS](#easy-build--windows-and-macos)
+[Download 0.4.4](https://github.com/regularfoot/MaxPayn3DS/archive/refs/tags/v0.4.4.zip) · [Build on Windows or macOS](#easy-build--windows-and-macos)
 
 ![MaxPayn3DS — a comic portrait of Max beside subway and shoot-dodge gameplay screenshots](docs/maxpayn3ds-poster.png)
 
@@ -79,11 +79,9 @@ game-data file is installed on the console.
 2. Put one uncompressed original Xbox image (**.iso**, **.xiso** or **.mdf**) beside the launchers. Any filename works. If several images are present, name just one `max_payne.iso`, `max_payne.xiso` or `max_payne.mdf` to select it. PC/Steam and PlayStation images are not supported.
 3. Double-click **`Install-Windows.bat`** on 64-bit Windows, or **`Install-macOS.command`** on macOS (Intel or Apple Silicon).
 4. Wait for **Ready!** First launch downloads tools; disc conversion can take a while. It needs an internet connection and at least 12 GiB free space. If interrupted, rerun the same launcher to resume completed conversion steps.
-5. Copy the **`3ds` folder inside `installed`** to the **root of your SD card**. Keep existing saves and settings, then launch MaxPayn3DS through HBL.
+5. Copy the **`3ds` folder inside `installed`** to the **root of your SD card**. Keep your saves and settings. Launch through HBL or follow the HOME Menu instructions below.
 
-The result contains `maxpayne.3dsx` and `maxpayne.smdh` in `3ds/maxpayne/`.
-All converted game resources remain inside the large `.3dsx`; the game’s resource
-loading and runtime code are unchanged by this build method.
+The installer puts `maxpayne.3dsx`, `maxpayne.smdh` and the matching `MaxPayn3DS-Mini.cia` in `3ds/maxpayne/`. HBL players can skip the CIA.
 
 The two [verified disc revisions](#build-and-install) keep their original defaults
 (Russian for the tested PAL copy and English for NTSC-U). The installer also
@@ -100,7 +98,15 @@ do not require administrator privileges or change system Python. Neither a
 compiler nor the 3DS SDK needs to be installed by the player: audited precompiled
 port code is included as a build input, without any Xbox resources.
 
-**Updating to 0.4.3** preserves existing saves and settings. Extract the new release into a fresh folder and run the launcher with your disc image. Replace only the game’s `.3dsx` and `.smdh` files on the SD card. Keep your saves and settings in `3ds/maxpayne/`. No original game data is included or downloaded by the scripts.
+### HOME Menu
+
+1. Keep the **full game** at `/3ds/maxpayne/maxpayne.3dsx` on your SD card. Mini reads its resources directly from this file.
+2. On a 3DS with custom firmware, open **FBI → SD → 3ds → maxpayne** and install **MaxPayn3DS-Mini.cia**.
+3. Return to the HOME Menu and launch MaxPayn3DS. Both launch methods share your saves and settings.
+
+**Already have the complete 0.4.3 3DSX?** You can keep it at the path above. Download [Mini EN](https://github.com/regularfoot/MaxPayn3DS/releases/download/v0.4.4/MaxPayn3DS-Mini-EN.cia) or [Mini RU](https://github.com/regularfoot/MaxPayn3DS/releases/download/v0.4.4/MaxPayn3DS-Mini-RU.cia) to your SD card and install it with FBI. Choose the **interface language** of your build, regardless of the selected voice track. Both use the same title ID, so install only one. Mini contains the engine and HOME Menu assets. It cannot run by itself.
+
+**Updating both launch methods** — Extract the latest release into a fresh folder and run the installer with your Xbox image. Copy the three generated files over the old ones, then reinstall Mini with FBI to update its engine. Keep your saves and settings in `3ds/maxpayne/`.
 
 <a id="build-and-install"></a>
 

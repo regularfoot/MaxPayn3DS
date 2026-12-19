@@ -21,6 +21,8 @@ assets/
 *.mdf
 *.mds
 *.cia
+!installer/code/en/MaxPayn3DS-Mini-EN.cia
+!installer/code/ru/MaxPayn3DS-Mini-RU.cia
 *.zip
 .installer/
 installed/
