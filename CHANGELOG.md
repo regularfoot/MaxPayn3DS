@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.5 — 2026-12-19
+
+- Add **Turok Style** as a fifth preset on Old and New 3DS. Move with ABXY and aim with the Circle Pad at the same time.
+- Press L to fire, R while moving to shoot-dodge and D-Pad Down to jump. Tap the Bullet Time meter to toggle slow motion.
+- Save the preset and show its bindings in English and Russian. Switching back restores the previous Swap Sticks preference.
+
 ## 0.4.4 — 2026-12-19
 
 - Launch directly from the HOME Menu with the optional Mini CIA, custom icon and antialiased banner.

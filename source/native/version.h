@@ -1,4 +1,4 @@
 #ifndef MP_VERSION_H
 #define MP_VERSION_H
-#define MP_VERSION "0.4.4"
+#define MP_VERSION "0.4.5"
 #endif
