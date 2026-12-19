@@ -3,7 +3,7 @@ import argparse
 import gzip
 import json
 import mmap
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 from dade.maxpayne import ras
 from native_texture import texture
@@ -37,10 +37,10 @@ def pack(disc,source,out):
             if not matches:
                 # Some character types refer to a shared skin folder.
                 matches=[k[:-4] for k in lookup if k.endswith('.skd') and
-                         any(Path(n.replace(chr(92),'/')).stem.lower()==Path(k).stem for n in filenames)]
+                         any(PurePosixPath(n.replace(chr(92),'/')).stem.lower()==PurePosixPath(k).stem for n in filenames)]
             if not matches:
                 errors.append((skin,'no matching skin'));continue
-            src=Path(matches[0]);temp=dest.with_suffix('.partial')
+            src=PurePosixPath(matches[0]);temp=dest.with_suffix('.partial')
             try:
                 pack_player(read,texture,temp,enemy=True,skin_model=(str(src.parent)+'/',src.name))
                 temp.replace(dest)

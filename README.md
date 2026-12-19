@@ -2,9 +2,9 @@
 
 **MaxPayn3DS** is a fan-made native Max Payne port for **Old 3DS and New 3DS**, playable through the Homebrew Launcher. You need your own supported Xbox copy.
 
-**0.4.2** adds an optional stick swap on New 3DS. You can now move with the C-Stick and aim with the Circle Pad. [Full changelog](CHANGELOG.md) · [Graphics roadmap](docs/graphics-roadmap.md)
+**0.4.3** fixes the Windows installer stopping at **[11/20] Characters**. If you hit this error, extract the new ZIP into a fresh folder and run the installer again with the same Xbox image. [Full changelog](CHANGELOG.md) · [Graphics roadmap](docs/graphics-roadmap.md)
 
-[Download 0.4.2](https://github.com/regularfoot/MaxPayn3DS/archive/refs/tags/v0.4.2.zip) · [Build on Windows or macOS](#easy-build--windows-and-macos)
+[Download 0.4.3](https://github.com/regularfoot/MaxPayn3DS/archive/refs/tags/v0.4.3.zip) · [Build on Windows or macOS](#easy-build--windows-and-macos)
 
 ![MaxPayn3DS — a comic portrait of Max beside subway and shoot-dodge gameplay screenshots](docs/maxpayn3ds-poster.png)
 
@@ -100,7 +100,7 @@ do not require administrator privileges or change system Python. Neither a
 compiler nor the 3DS SDK needs to be installed by the player: audited precompiled
 port code is included as a build input, without any Xbox resources.
 
-**Updating to 0.4.2** preserves existing saves and settings. Extract the new release into a fresh folder and run the launcher with your disc image. Replace only the game’s `.3dsx` and `.smdh` files on the SD card. Keep your saves and settings in `3ds/maxpayne/`. No original game data is included or downloaded by the scripts.
+**Updating to 0.4.3** preserves existing saves and settings. Extract the new release into a fresh folder and run the launcher with your disc image. Replace only the game’s `.3dsx` and `.smdh` files on the SD card. Keep your saves and settings in `3ds/maxpayne/`. No original game data is included or downloaded by the scripts.
 
 <a id="build-and-install"></a>
 

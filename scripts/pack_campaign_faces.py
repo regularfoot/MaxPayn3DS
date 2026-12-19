@@ -1,7 +1,7 @@
 """Export the face materials and original alternate bitmaps used by character skins."""
 from io import BytesIO
 import argparse,mmap,re,struct
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from PIL import Image
 from dade.maxpayne import ras
 from kf2_model import read_model
@@ -18,19 +18,19 @@ def pack(disc,out):
             conf=read(path+name+'.txt').decode('latin1')
             models=[k[:-4] for k in entries if k.startswith(path+name+'/') and k.endswith('.skd')]
             if not models:
-                choices={Path(x.replace('\\','/')).stem.lower() for x in re.findall(r'[^\s;="]+\.kfs',conf,re.I)}
-                models=[k[:-4] for k in entries if k.endswith('.skd') and Path(k).stem in choices]
+                choices={PurePosixPath(x.replace('\\','/')).stem.lower() for x in re.findall(r'[^\s;="]+\.kfs',conf,re.I)}
+                models=[k[:-4] for k in entries if k.endswith('.skd') and PurePosixPath(k).stem in choices]
             if not models:continue
             model=models[0];face=None
             for i,(mat,bitmap) in enumerate(read_model(read(model+'.kfs')).materials.items()):
                 if 'face' in mat.lower() or 'face' in bitmap.lower():
                     face=i,bitmap.lower();break
             if not face:continue
-            slot,bitmap=face;stem=Path(bitmap).stem
+            slot,bitmap=face;stem=PurePosixPath(bitmap).stem
             root=re.sub(r'_(default|normal|live)$','',stem)
             images=[];mask=0
             for j,suffixes in enumerate([('_death','_dead'),('_wounded',),('_grin',)]):
-                keys=[folder+'/'+root+end+'.dds' for folder in [str(Path(model).parent)+'/textures',path+'sharedtextures'] for end in suffixes]
+                keys=[folder+'/'+root+end+'.dds' for folder in [str(PurePosixPath(model).parent)+'/textures',path+'sharedtextures'] for end in suffixes]
                 key=next((k for k in keys if k in entries),None)
                 if key:
                     encoded=texture(Image.open(BytesIO(read(key))))

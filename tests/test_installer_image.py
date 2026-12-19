@@ -17,6 +17,34 @@ from install_game import source_image
 
 
 class BuilderTests(unittest.TestCase):
+    def test_windows_character_archive_paths(self):
+        import gzip
+        from pathlib import PureWindowsPath
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        def export(read, encode, output, *, enemy, skin_model):
+            directory, model = skin_model
+            output.write_bytes(read(directory + model + '.skd'))
+
+        members = {'data/database/skins/test.txt': b'',
+                   'data/database/skins/test/outfit.skd': b'model'}
+        archive = SimpleNamespace(entries=[SimpleNamespace(path=k) for k in members])
+        ras = SimpleNamespace(read_directory=lambda data: archive,
+                              member_bytes=lambda data, entry: members[entry.path])
+        # Exercise the actual archive lookup without needing the disc or SDK.
+        stubs = {'dade.maxpayne': SimpleNamespace(ras=ras),
+                 'pack_player': SimpleNamespace(pack_player=export)}
+        with TemporaryDirectory() as tmp, patch.dict(sys.modules, stubs):
+            sys.modules.pop('pack_campaign_cast', None)
+            import pack_campaign_cast as cast
+            root = Path(tmp)
+            (root/'x_data.ras').write_bytes(b'placeholder')
+            (root/'level.json.gz').write_bytes(gzip.compress(b'{"characters":[{"character_name":"Test"}]}'))
+            with patch.object(cast, 'Path', PureWindowsPath):
+                cast.pack(root, root, root)
+            self.assertEqual((root/'cast/test.actor').read_bytes(), b'model')
+
     def test_particle_sequences_and_legacy_banks(self):
         from campaign_refs import check_particle_tracks
         previews = [(0, 1, 3, 4), (64, 64, 64, 64)]

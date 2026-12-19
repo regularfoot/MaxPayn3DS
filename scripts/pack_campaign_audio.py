@@ -1,5 +1,5 @@
 """Build a seekable mono NDSP bank using the original sound group and music definitions."""
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import argparse
 import gzip
 import mmap
@@ -41,7 +41,7 @@ def pack(disc,source,out,reference_root=None):
             defs[key,i]=(wav,float(value) if re.fullmatch(r'[\d.]+',value) else 1.0,int(looping)|int(spatial)<<1)
     with (arcs/'x_data.ras').open('rb') as f,mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as data:
         for entry in ras.read_directory(data).entries:
-            path=Path(entry.path.lower())
+            path=PurePosixPath(entry.path.lower())
             if str(path.parent)!='data/database/sounds' or path.suffix!='.txt':continue
             script=ras.member_bytes(data,entry).decode('latin1')
             constants=dict(re.findall(r'(?m)^\s*#define\s+(\w+)\s+([\d.]+)',script))

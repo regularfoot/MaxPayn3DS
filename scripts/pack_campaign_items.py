@@ -5,7 +5,7 @@ import gzip
 from io import BytesIO
 import json
 import mmap
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import posixpath
 import re
 import struct
@@ -36,7 +36,7 @@ def pack(disc,source,out):
         names.update(m[1] for path in lookup if (m:=re.fullmatch(r'data/database/level_items/(\w+)\.txt',path)))
         def read(path):return ras.member_bytes(buf,lookup[path])
         def export(kind,name,model,config=None,base=None):
-            data=read(model);local=Path(tmp)/Path(model).name;local.write_bytes(data)
+            data=read(model);local=Path(tmp)/PurePosixPath(model).name;local.write_bytes(data)
             doc=MaxKF2Reader().parse(local);mesh=read_model(data,doc)
             transforms={};batches=defaultdict(list);images={}
             for index,(geometry,src) in enumerate(zip(mesh.meshes,doc.meshes,strict=True)):
@@ -53,7 +53,7 @@ def pack(disc,source,out):
                     batches[material].append((index,np.asarray(triangles,dtype='<f4')))
             for mat in batches:
                 bitmap=mesh.materials[mat].lower()
-                candidates=[str(Path(model).parent/'textures'/bitmap),'data/database/level_items/sharedtextures/'+bitmap,
+                candidates=[str(PurePosixPath(model).parent/'textures'/bitmap),'data/database/level_items/sharedtextures/'+bitmap,
                             'data/database/weapons/sharedtextures/'+bitmap]
                 tex=next((k for k in candidates if k in lookup),None)
                 if not tex:

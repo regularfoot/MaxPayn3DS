@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.3 — 2026-12-19
+
+- Fix the Windows installer stopping at **[11/20] Characters** when looking up character models inside Xbox archives.
+- Use the same archive paths on Windows and macOS for sound definitions, facial expressions, item and weapon textures, and navigation files.
+- Add a regression test for Windows path separators. Gameplay, saves and settings are unchanged.
+
 ## 0.4.2 — 2026-12-18
 
 - Add **Options → Controls → Swap Sticks** on New 3DS. Enable it to move with the C-Stick and aim with the Circle Pad in the campaign and practice modes.

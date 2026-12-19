@@ -1,6 +1,6 @@
 """Read the original typed movement networks and preserve their inter-room node edges."""
 from io import BytesIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import argparse
 import mmap
 from dade.maxpayne import ras
@@ -43,7 +43,7 @@ def pack(disc,out,only=None):
             available[archive]={entry.path.lower() for entry in ras.read_directory(data).entries}
     for cfg in catalog:
         arc=level_archive(archive_root(disc),cfg)
-        path='data/database/levels/'+cfg['directory']+'/'+str(Path(cfg['level']).with_suffix('.ai'))
+        path='data/database/levels/'+cfg['directory']+'/'+str(PurePosixPath(cfg['level']).with_suffix('.ai'))
         nodes=graph(member(arc,path)) if path.lower() in available[arc] else {}
         remap={k:i for i,k in enumerate(nodes)}
         edges=[];rows=[]
