@@ -270,10 +270,15 @@ static unsigned clip_floor(const Point *src,unsigned n,Point *dst,Point axis,flo
     }
     return count;
 }
-unsigned scene_floor_patch(const Hit *floor,float radius,Point *vertices,unsigned capacity){
-    static const Point axes[]={{1,0,0},{-1,0,0},{0,0,1},{0,0,-1}};
+static unsigned surface_patch(const Hit *floor,float radius,Point *vertices,unsigned capacity,bool wall){
+    Point axes[]={{1,0,0},{-1,0,0},{0,0,1},{0,0,-1}};
+    if(wall){
+        Point n=floor->normal;
+        axes[0]=(Point){n.z,0,-n.x};axes[1]=(Point){-n.z,0,n.x};
+        axes[2]=(Point){0,1,0};axes[3]=(Point){0,-1,0};
+    }
     Point p=floor->point,normal=floor->normal;
-    Point extent={radius,2*radius,radius},lo=add(p,extent,-1),hi=add(p,extent,1);
+    Point extent={wall?2*radius:radius,2*radius,wall?2*radius:radius},lo=add(p,extent,-1),hi=add(p,extent,1);
     LocalSet *near=local_blocks(lo,hi);
     unsigned written=0;
     for(unsigned k=0;k<(near?near->count:block_count);k++){
@@ -283,7 +288,7 @@ unsigned scene_floor_patch(const Hit *floor,float radius,Point *vertices,unsigne
         for(unsigned j=block*BLOCK_SIZE;bits && j<triangle_count;j++,bits>>=1){
             if(!(bits&1) || (masks && !(masks[j]&SCENE_BODY)))continue;
             const Triangle *t=triangles+j;
-            if(t->normal_y<=.62f)continue;
+            if(wall?fabsf(t->normal_y)>.15f:t->normal_y<=.62f)continue;
             Point poly[2][8]={{t->a,t->b,t->c}};
             unsigned n=3;
             for(unsigned i=0;i<3;i++)
@@ -298,6 +303,9 @@ unsigned scene_floor_patch(const Hit *floor,float radius,Point *vertices,unsigne
     }
     return written;
 }
+
+unsigned scene_floor_patch(const Hit *floor,float radius,Point *vertices,unsigned capacity){return surface_patch(floor,radius,vertices,capacity,false);}
+unsigned scene_wall_patch(const Hit *floor,float radius,Point *vertices,unsigned capacity){return surface_patch(floor,radius,vertices,capacity,true);}
 
 /* Sweep the center and corners of the near plane along the camera arm. */
 static Point sweep(Point pivot,Point boom,Point right,Point up,CameraTrace camera_trace) {
@@ -814,6 +822,13 @@ static bool try_step_lift(Player *body,float x,float z,bool airborne,bool *playe
     if(drop>SCENE_STEP_DOWN || (floor_flat && drop>.08f && fabsf(edge_floor-p->y)<.02f))
         floor_y=fmaxf(floor_y,edge_floor);
     else if(drop>.32f && fabsf(edge_floor-p->y)<foot_radius)floor_y=fminf(edge_floor,p->y);
+    // A step can raise the head through a closed horizontal hatch even
+    // when the feet never touch its vertical sides. Test the actual rise,
+    // leaving a level walk, a retreat and an open hatch unaffected.
+    if(!airborne && !blocked && floor_y>p->y+.0001f){
+        Point head={x,p->y+(body->crouched?1.06f:1.68f),z};
+        if(scene_trace(head,(Point){0,1,0},floor_y-p->y+.02f,NULL))return false;
+    }
     if(!blocked && landing_wall && (x!=p->x || z!=p->z))
         blocked=landing_wall(body,(Point){x,p->y,z},airborne);
     if(blocked){
@@ -975,6 +990,31 @@ void scene_move_npc_airborne(Player *p,Jump *j,float dx,float dz,float dt,float 
     body_contact_count=0;
     airborne_step(p,j,dx,dz,dt,gravity,room,remote_trace?remote_trace:local_body_trace,remote_trace!=NULL);
     body_contact_count=0;
+}
+bool scene_npc_drop(Point *feet,Point target,float stride,float gravity,HorizontalVelocity *velocity){
+    // A short graph edge can connect two decks. Only leave the upper deck
+    // if the normal capsule actually steps off and can reach the lower node.
+    float drop=feet->y-target.y;
+    if(drop<=SCENE_STEP_DOWN || drop>3.6f || stride<=0 || gravity<=0)return false;
+    float dx=target.x-feet->x,dz=target.z-feet->z,d=hypotf(dx,dz);
+    if(d<.03f || d>1.1f)return false;
+    Player probe={.position=*feet};Jump jump={0};
+    float step=fminf(stride,d)/d;
+    scene_move_npc_grounded(&probe,&jump,dx*step,dz*step);
+    if(!jump.airborne)return false;
+    Point start=probe.position;
+    float duration=sqrtf(2*drop/gravity);
+    float speed=fminf(2.f,fmaxf(.36f,(d-step*d)/duration));
+    HorizontalVelocity v={dx/d*speed,dz/d*speed};
+    const float dt=1.f/30;
+    for(int i=0;i<45 && jump.airborne;i++)
+        scene_move_npc_airborne(&probe,&jump,v.x*dt,v.z*dt,dt,gravity,0,NULL);
+    Point end=probe.position;
+    if(jump.airborne || fabsf(end.y-target.y)>.15f || hypotf(end.x-target.x,end.z-target.z)>.4f)return false;
+    Hit support;end.y+=.05f;
+    if(!scene_support_trace(end,.1f,&support))return false;
+    *feet=start;*velocity=v;
+    return true;
 }
 void scene_move_corpse(Player *p,Jump *j,HorizontalVelocity *air,Point inherited,float dt,float gravity,
                        unsigned room,RoomBodyTrace remote_trace){

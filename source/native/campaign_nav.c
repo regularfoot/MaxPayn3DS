@@ -151,6 +151,12 @@ static bool corner_clearance(NavAgent *agent,Point from,Point target,bool crouch
     }
     return false;
 }
+bool campaign_nav_drop_target(const NavAgent *agent,unsigned room,Point *target){
+    if(!director.controls || !agent->following || agent->clearance_step || agent->riding ||
+       agent->carried || (unsigned)agent->next>=count || nodes[agent->next].room!=room)return false;
+    *target=nodes[agent->next].pos;target->y-=1.f;
+    return true;
+}
 bool campaign_nav_step(NavAgent *agent,Point *from,uint16_t *room,Point target,unsigned target_room,float dt,float stride,unsigned visible,float *yaw,bool crouched) {
     agent->portal_travel=0;
     if(!director.controls)agent->clearance_step=0;

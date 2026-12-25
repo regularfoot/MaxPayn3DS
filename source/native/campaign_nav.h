@@ -17,6 +17,7 @@ bool campaign_nav_recover_below_room(Point *feet,unsigned room);
 bool campaign_nav_short_leg(Point from,Point target,bool crouched);
 bool campaign_nav_direct(NavAgent *agent,Player *body,Point target,float distance,float step,
                          float eye_height,bool ordered);
+bool campaign_nav_drop_target(const NavAgent *agent,unsigned room,Point *target);
 bool campaign_nav_step(NavAgent *agent,Point *from,uint16_t *room,Point target,unsigned target_room,
                        float dt,float stride,unsigned visible_room,float *yaw,bool crouched);
 #endif

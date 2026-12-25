@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image
 
 from campaign_faces import cull_opposing_faces
-from campaign_materials import material_rules, static_category, static_triangles, volumetric_material, volumetric_mesh
+from campaign_materials import material_rules, projected_light, static_category, static_triangles, volumetric_material, volumetric_mesh
 from decal_fade import blood_edge_charts
 from campaign_source import levels, level_archive
 from max_payne_sdk.max_ldb import MaxLDBReader
@@ -21,7 +21,7 @@ from pack_neighbours import worldsphere
 from triangulate import triangulate
 from xbox_disc import archive_root
 
-MATERIAL_ENCODING_VERSION = 'optional-detail-mips-v8'
+MATERIAL_ENCODING_VERSION = 'projected-light-v9'
 
 
 def vec(p):
@@ -203,7 +203,7 @@ def pack_level(level, config, sky, dest, rules, texture_limit=128):
                     elif light:lm=store(('lm',light.id),lambda:Image.open(BytesIO(light.data)),True)
                     else:lm=white
                     base=material(mat);uv=[(c.uv.u,c.uv.v) for c in poly]
-                    if light_volume or volumetric_material(mat.material_name):
+                    if light_volume or volumetric_material(mat.material_name) or projected_light(category, mat.material_name):
                         # This RGB atlas encodes emitted light. Black texels add nothing.
                         lm=neutral|0x8000
                     elif textures[base][4] in (RGBA4,RGBA8) or not rule.depth_write:

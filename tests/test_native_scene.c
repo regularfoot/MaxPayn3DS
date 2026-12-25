@@ -377,6 +377,26 @@ static void test_stair_portal(void) {
     p.position=(Point){0,.25f,-.15f};assert(scene_settle_step(&p,&jump) && fabsf(p.position.y-.24f)<.001f);
     p.position=(Point){0,.25f,-.30f};assert(!scene_settle_step(&p,&jump));
     scene_close();
+    // Closed overhead leaves can have either winding. A crouched player
+    // fits under this one, and opening it must restore the normal step.
+    Triangle hatch[]={
+        {{-1,0,0},{1,0,0},{0,0,-2},1},
+        {{-1,.25f,0},{1,.25f,0},{0,.25f,2},1},
+        {{-2,1.8f,-1},{2,1.8f,-1},{0,1.8f,2},-1}
+    };
+    for(int side=-1;side<=1;side++){
+        hatch[2].normal_y=side;
+        assert(scene_open(hatch,side?3:2));
+        Player walker={.position={0,0,-.01f}};
+        room_move(&walker,0,.1f);
+        if(side){
+            assert(walker.position.z<=0 && walker.position.y==0);
+            walker.crouched=true;
+            room_move(&walker,0,.1f);
+        }
+        assert(walker.position.z>0 && fabsf(walker.position.y-.25f)<.001f);
+        scene_close();
+    }
     // A continuous incline split along a diagonal must have the same height
     // on either side of the seam, even with a higher edge within foot radius.
     Triangle slope[]={
@@ -397,6 +417,21 @@ static void test_stair_portal(void) {
     assert(scene_floor_trace((Point){0,.6f,1},1,&floor) && fabsf(floor.point.y-.24f)<.001f);
     p.position=(Point){0,.24f,-.2f};jump=(Jump){0};
     scene_move_npc_grounded(&p,&jump,0,-.2f);assert(jump.airborne && p.position.z<-.39f);
+    Point lip={0,.24f,-.2f},goal={0,-3.26f,-.62f};HorizontalVelocity air={0};
+    assert(!scene_npc_drop(&lip,goal,.1f,20,&air) && lip.z==-.2f);
+    scene_close();
+    Triangle decks[]={tread,{.a={-2,-3.26f,-2},.b={2,-3.26f,-2},.c={0,-3.26f,1},.normal_y=1}};
+    assert(scene_open(decks,2));
+    assert(!scene_npc_drop(&lip,(Point){0,-5,-.62f},.1f,20,&air));
+    assert(!scene_npc_drop(&lip,(Point){0,-2,-.62f},.1f,20,&air));
+    assert(!scene_npc_drop(&lip,(Point){0,-3.26f,-2},.1f,20,&air));
+    for(unsigned hz=20;hz<=60;hz+=10){
+        p=(Player){.position=lip};jump=(Jump){.airborne=true};
+        assert(scene_npc_drop(&p.position,goal,.1f,20,&air) && p.position.y==lip.y);
+        for(unsigned k=0;k<hz && jump.airborne;k++)
+            scene_move_npc_airborne(&p,&jump,air.x/hz,air.z/hz,1.f/hz,20,0,NULL);
+        assert(!jump.airborne && fabsf(p.position.y-goal.y)<.01f && fabsf(p.position.z-goal.z)<.1f);
+    }
     scene_close();
 }
 static bool door_jamb(Point start,Point dir,float length,Hit *hit){
@@ -750,7 +785,29 @@ static void test_contact_receiver(void){
     assert(!scene_floor_patch(&floor,.4f,patch,3));
     scene_close();
 }
+static void light_surface_test(void){
+    Triangle mesh[]={
+        {{-2,0,1},{2,0,1},{2,3,1},0},{{-2,0,1},{2,3,1},{-2,3,1},0},
+        {{-2,0,-2},{2,0,2},{2,0,-2},1},{{-2,0,-2},{-2,0,2},{2,0,2},1},
+        {{-2,0,1.1f},{2,0,1.1f},{2,3,1.1f},0}};
+    assert(scene_open(mesh,5));
+    Point src={0,.25f,0},patch[120];Hit h;
+    assert(scene_trace(src,(Point){0,0,1},2,&h));
+    assert(!scene_wall_patch(&h,.8f,patch,2));
+    unsigned n=scene_wall_patch(&h,.8f,patch,120);
+    assert(n>=3 && n%3==0);
+    for(unsigned i=0;i<n;i++){
+        assert(fabsf(patch[i].z-1)<.001f);
+        assert(patch[i].y>=0 && patch[i].y<=1.051f && fabsf(patch[i].x)<.801f);
+    }
+    assert(scene_trace(src,(Point){0,-1,0},2,&h));
+    n=scene_floor_patch(&h,.8f,patch,120);
+    assert(n>=3);
+    for(unsigned i=0;i<n;i++)assert(fabsf(patch[i].y)<.001f);
+    scene_close();
+}
 int main(void) {
+    light_surface_test();
     test_contact_receiver();
     test_npc_authored_step();
     test_narrow_ledge_support();

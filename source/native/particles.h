@@ -14,6 +14,7 @@ uint32_t particles_police_color(unsigned room);
 void particles_event(unsigned owner,const char *op,const char *name,const char *bone);
 void particles_restore_bindings(void);
 void particles_attach_actor(unsigned owner,unsigned slot);
+unsigned particles_hotspots(unsigned room,Point eye,Point pos[2],float power[2]);
 void particles_tick(float dt);
 void particles_prepare(const Camera *camera);
 void particles_light(unsigned room,Point target,IncidentLight *light);

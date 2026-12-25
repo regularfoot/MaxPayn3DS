@@ -43,6 +43,19 @@ def pack(static,props,limit=128):
     return [struct.unpack_from('<HHiI',raw,at+80+12*i) for i in range(batches)],raw,offsets
 
 class EffectMaterials(unittest.TestCase):
+    def test_projected_light_keeps_depth_bias_and_uses_neutral_lightmap(self):
+        from unittest.mock import patch
+        names = [r'X:\ROOM\STAINEDGLASSLIGHT_64X128.JPG', 'neon-restaurant-liz-cab_b-dark.jpg',
+                 'DANGERKEEPOUT01CB.JPG', 'blood_dragstain03_corner_128x128.jpg']
+        decals = [material(name, (i, 0, 0, 255)) for i, name in enumerate(names)]
+        for m in decals:
+            m.category_name = 'graffiti'
+        with patch.dict(RULES, graffiti=MaterialRule(0,True,True,False,15)):
+            batches, _, _ = pack(mesh(decals), [])
+        self.assertEqual(len(batches), 4)
+        self.assertTrue(all(b & 0x2000 for b, *_ in batches))
+        self.assertEqual(sorted(l for _, l, _, _ in batches), [0x4000, 0x4000, 0x8001, 0x8001])
+
     def test_sky_seam_wrap_winding_and_padding(self):
         image=Image.new('RGBA',(2048,128))
         for x in range(2048):

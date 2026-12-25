@@ -7,6 +7,7 @@
 bool campaign_play(const char *stage,int load_slot,UiChoice *next,FILE *journal);
 ActorLight room_model_light(unsigned room,const Player *body,bool campaign,bool cinematic);
 ActorLight campaign_model_light(unsigned slot);
+float campaign_flash_source(Point *src,Point *dir);
 Point campaign_actor_feet(unsigned slot);
 bool campaign_actor_grounded_room(unsigned slot);
 uint32_t campaign_actor_light(unsigned slot);

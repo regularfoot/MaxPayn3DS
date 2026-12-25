@@ -802,3 +802,31 @@ void particles_queue(const C3D_Mtx *view){
                          b->first,b->count,pages+b->page,NULL,0);
     }
 }
+
+// Select two spatially distinct active emitters, preferring short explosions.
+unsigned particles_hotspots(unsigned room,Point eye,Point pos[2],float power[2]){
+    unsigned count=0;
+    float rank[2]={0};
+    for(unsigned i=0;i<LIMIT;i++){
+        const Sprite *p=sprites+i;
+        if(!defs || p->room!=room || p->life<=p->age || p->life<=0)continue;
+        const Definition *d=defs+p->effect;
+        bool blast=strstr(d->name,"explos") || strstr(d->name,"blast") || strstr(d->name,"fireball");
+        if(!blast && (d->kind!=1 || strstr(d->name,"smoke") || strstr(d->name,"spark")))continue;
+        Point q=p->pos;
+        float x=q.x-eye.x,y=q.y-eye.y,z=q.z-eye.z,dist=x*x+y*y+z*z;
+        if(dist>196)continue;
+        float a=blast?1.55f*(1-p->age/p->life):.61f+.07f*sinf(15*lamp_time+p->owner);
+        float score=a/(5+dist);
+        unsigned j=0;
+        for(;j<count;j++){
+            x=q.x-pos[j].x;y=q.y-pos[j].y;z=q.z-pos[j].z;
+            if(x*x+y*y+z*z<2.25f)break;
+        }
+        if(j==2)j=rank[0]<rank[1]?0:1;
+        if(score<=rank[j])continue;
+        if(j==count)count++;
+        pos[j]=q;rank[j]=score;power[j]=a;
+    }
+    return count;
+}

@@ -50,6 +50,12 @@ int main(void){
     assert(nodes && edges && queue && parent);
     nodes[0]=(Node){.pos={0,1,0},.room=0,.count=1,.first=0};
     nodes[1]=(Node){.pos={1,1,0},.room=1,.count=1,.first=1};edges[0]=1;edges[1]=0;
+    NavAgent ledge={.following=true,.next=1};Point landing;
+    assert(!campaign_nav_drop_target(&ledge,0,&landing));
+    assert(campaign_nav_drop_target(&ledge,1,&landing) && landing.y==0);
+    director.controls=false;assert(!campaign_nav_drop_target(&ledge,1,&landing));
+    director.controls=true;ledge.riding=true;assert(!campaign_nav_drop_target(&ledge,1,&landing));
+    ledge.riding=false;ledge.clearance_step=1;assert(!campaign_nav_drop_target(&ledge,1,&landing));
     campaign_nav_guard(passage);
     NavAgent a={0};Point from={0},target={1,0,0};uint16_t room=0;float yaw=0;
     assert(!campaign_nav_step(&a,&from,&room,target,1,.05f,.1f,0,&yaw,true));

@@ -79,7 +79,7 @@ unsigned pose_clip_id(unsigned handle){
     return bindings && n<action_count*skin_count?bindings[n]:0;
 }
 
-enum {FRAME_PAGES=64,LEGACY_PAGES=48,LEGACY_FRAMES=4,FRAME_CACHE_LIMIT=2*1024*1024};
+enum {FRAME_PAGES=64,LEGACY_PAGES=48,LEGACY_FRAMES=4,FRAME_CACHE_LIMIT=8*1024*1024};
 typedef struct {unsigned clip,first,stamp;unsigned char *data;} FramePage;
 static FramePage pages[FRAME_PAGES];static unsigned page_clock;
 static unsigned page_limit=LEGACY_PAGES,frames_per_page=LEGACY_FRAMES;
@@ -97,10 +97,10 @@ static void release_frame_pages(void){
     memset(pages,0,sizeof pages);frame_pool=NULL;frame_pool_bytes=0;page_clock=0;
     page_limit=LEGACY_PAGES;frames_per_page=LEGACY_FRAMES;
 }
-static bool prepare_frame_pool(size_t budget){
+static bool prepare_frame_pool(size_t budget,unsigned preferred_frames){
     release_frame_pages();if(!bone_count)return false;
     if(budget>FRAME_CACHE_LIMIT)budget=FRAME_CACHE_LIMIT;
-    for(unsigned frames=16;frames>=8;frames/=2){
+    for(unsigned frames=preferred_frames;frames>=8;frames/=2){
         size_t bytes=(size_t)FRAME_PAGES*frames*bone_count*48;
         if(bytes>budget)continue;
         unsigned char *pool=resident_alloc(bytes);if(!pool)continue;
@@ -123,7 +123,9 @@ static size_t streaming_budget(size_t available){
 }
 void pose_bank_prepare_cache(void){
 #ifdef __3DS__
-    prepare_frame_pool(streaming_budget(linearSpaceFree()));
+    bool enhanced=false;
+    APT_CheckNew3DS(&enhanced);
+    prepare_frame_pool(streaming_budget(linearSpaceFree()),enhanced?64:32);
 #else
     (void)prepare_frame_pool;(void)streaming_budget;
 #endif

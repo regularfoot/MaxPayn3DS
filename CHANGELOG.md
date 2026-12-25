@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.6 — 2026-12-25
+
+- Fix a Ragna Rock fight where an enemy stranded on the upper level could keep Jack Lupino from appearing. Pursuing enemies can now drop to a lower route after checking that they can land safely.
+- Stop Max from walking through closed cellar doors at the top of the stairs in Part III, Chapter 5.
+- Correct black rectangles around stained glass and neon projections. Rebuild the full 3DSX to update the affected maps.
+- On New 3DS, gunfire, fire and explosions briefly light nearby walls and floors.
+- Cache more animation frames when memory allows. Textures still take priority.
+
 ## 0.4.5 — 2026-12-19
 
 - Add **Turok Style** as a fifth preset on Old and New 3DS. Move with ABXY and aim with the Circle Pad at the same time.

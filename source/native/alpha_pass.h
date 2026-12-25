@@ -3,13 +3,13 @@
 #include "scene.h"
 #include <citro3d.h>
 
-typedef enum {ALPHA_WORLD,ALPHA_WORLD_DEPTH,ALPHA_BEAM,ALPHA_BEACON,ALPHA_PARTICLE,ALPHA_GLOW,ALPHA_MARK,ALPHA_SKIN_LIT,ALPHA_SKIN_TINT,ALPHA_DECAL,ALPHA_WORLD_DEPTH_CULLED,ALPHA_CONTACT} AlphaStyle;
+typedef enum {ALPHA_WORLD,ALPHA_WORLD_DEPTH,ALPHA_BEAM,ALPHA_BEACON,ALPHA_PARTICLE,ALPHA_GLOW,ALPHA_MARK,ALPHA_SKIN_LIT,ALPHA_SKIN_TINT,ALPHA_DECAL,ALPHA_DECAL_LIGHT,ALPHA_WORLD_DEPTH_CULLED,ALPHA_CONTACT} AlphaStyle;
 void alpha_begin(int uniform,C3D_AttrInfo *world,C3D_AttrInfo *sprite,C3D_AttrInfo *skin,C3D_TexEnv *lightmap,
                  bool fog_enabled,uint32_t fog_color);
 void alpha_submit(AlphaStyle style,const C3D_Mtx *transform,unsigned view,C3D_BufInfo *buffer,
                   unsigned first,unsigned count,C3D_Tex *texture,C3D_Tex *light,uint32_t color);
 void alpha_decal(const C3D_Mtx *transform,unsigned view,C3D_BufInfo *buffer,
-                 unsigned first,unsigned count,C3D_Tex *texture,C3D_Tex *light,float depth_bias);
+                 unsigned first,unsigned count,C3D_Tex *texture,C3D_Tex *light,float depth_bias,bool additive);
 void alpha_skin(const C3D_Mtx *transform,unsigned view,C3D_BufInfo *buffer,const uint16_t *indices,
                 unsigned count,C3D_Tex *texture,bool tint,uint32_t color);
 void alpha_finish(void);

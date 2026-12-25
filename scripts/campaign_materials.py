@@ -54,6 +54,14 @@ def static_triangles(level):
             yield mid, points[a], points[b], points[c], face.normal[1], categories[mid][fid]
 
 
+def projected_light(category, name):
+    # These decals store emitted light in RGB with an opaque black backdrop.
+    # Leave ordinary signs and the alpha-masked neon variant alone.
+    return category == 'graffiti' and name.replace('\\', '/').rsplit('/', 1)[-1].casefold() in (
+        'stainedglasslight_64x128.jpg', 'neon-restaurant-liz-cab_b-dark.jpg',
+    )
+
+
 def volumetric_material(name):
     # Original spotlight atlases: HALO03 is the subway/hotel beam; both VOLU
     # spellings occur on the nightclub cone, including its red side surfaces.

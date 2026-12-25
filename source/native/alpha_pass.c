@@ -31,7 +31,7 @@ void alpha_begin(int uniform,C3D_AttrInfo *world,C3D_AttrInfo *sprite,C3D_AttrIn
     scene_fog_enabled=fog_enabled;scene_fog_color=fog_color;used=0;
 }
 static unsigned next_draw(unsigned i,bool decals){
-    while(i<used && (list[i].style==ALPHA_DECAL || list[i].style==ALPHA_CONTACT)!=decals)i++;
+    while(i<used && (list[i].style==ALPHA_DECAL || list[i].style==ALPHA_DECAL_LIGHT || list[i].style==ALPHA_CONTACT)!=decals)i++;
     return i;
 }
 static bool same_batch(const Draw *a,const Draw *b){
@@ -60,8 +60,9 @@ static void draw_queued(void){
             if(style_changed){
                 style=d->style;
                 bool surface_depth=style==ALPHA_WORLD_DEPTH || style==ALPHA_WORLD_DEPTH_CULLED;
-                bool world=style==ALPHA_WORLD || surface_depth || style==ALPHA_DECAL || style==ALPHA_BEAM || style==ALPHA_BEACON;
-                bool additive=style==ALPHA_GLOW || style==ALPHA_BEAM || style==ALPHA_BEACON;
+                bool decal=style==ALPHA_DECAL || style==ALPHA_DECAL_LIGHT;
+                bool world=style==ALPHA_WORLD || surface_depth || decal || style==ALPHA_BEAM || style==ALPHA_BEACON;
+                bool additive=style==ALPHA_DECAL_LIGHT || style==ALPHA_GLOW || style==ALPHA_BEAM || style==ALPHA_BEACON;
                 bool fogged=scene_fog_enabled && style!=ALPHA_MARK && style!=ALPHA_BEACON && style!=ALPHA_BEAM;
                 int draw_fog=!fogged?FOG_OFF:additive?FOG_BLACK:FOG_SCENE;
                 if(fog!=draw_fog){
@@ -76,11 +77,11 @@ static void draw_queued(void){
                 C3D_SetAttrInfo(world?world_attr:(skin || particle)?skin_attr:sprite_attr);
                 C3D_CullFace(skin || style==ALPHA_WORLD_DEPTH_CULLED?GPU_CULL_FRONT_CCW:GPU_CULL_NONE);
                 C3D_DepthTest(true,world_compare(),surface_depth?GPU_WRITE_ALL:GPU_WRITE_COLOR);
-                C3D_AlphaTest(true,GPU_GREATER,style==ALPHA_WORLD || surface_depth || style==ALPHA_DECAL?15:(world || skin)?0:style==ALPHA_MARK?4:3);
+                C3D_AlphaTest(true,GPU_GREATER,style==ALPHA_WORLD || surface_depth || decal?15:(world || skin)?0:style==ALPHA_MARK?4:3);
                 C3D_AlphaBlend(GPU_BLEND_ADD,GPU_BLEND_ADD,GPU_SRC_ALPHA,additive?GPU_ONE:GPU_ONE_MINUS_SRC_ALPHA,GPU_ONE,GPU_ZERO);
                 if(world){
                     C3D_SetTexEnv(0,world_env);
-                    if(style==ALPHA_DECAL)C3D_TexEnvFunc(C3D_GetTexEnv(0),C3D_Alpha,GPU_MODULATE);
+                    if(decal)C3D_TexEnvFunc(C3D_GetTexEnv(0),C3D_Alpha,GPU_MODULATE);
                     if(style==ALPHA_BEACON)C3D_TexEnvSrc(C3D_GetTexEnv(0),C3D_RGB,GPU_TEXTURE0,GPU_CONSTANT,GPU_PRIMARY_COLOR);
                 }else{
                     C3D_TexEnv *env=C3D_GetTexEnv(0);C3D_TexEnvInit(env);
@@ -129,8 +130,8 @@ void alpha_submit(AlphaStyle style,const C3D_Mtx *transform,unsigned view,C3D_Bu
     used++;
 }
 void alpha_decal(const C3D_Mtx *transform,unsigned view,C3D_BufInfo *buffer,
-                 unsigned first,unsigned count,C3D_Tex *texture,C3D_Tex *light,float depth_bias){
-    alpha_submit(ALPHA_DECAL,transform,view,buffer,first,count,texture,light,0);
+                 unsigned first,unsigned count,C3D_Tex *texture,C3D_Tex *light,float depth_bias,bool additive){
+    alpha_submit(additive?ALPHA_DECAL_LIGHT:ALPHA_DECAL,transform,view,buffer,first,count,texture,light,0);
     list[used-1].bias=depth_bias;
 }
 void alpha_skin(const C3D_Mtx *transform,unsigned view,C3D_BufInfo *buffer,const uint16_t *indices,

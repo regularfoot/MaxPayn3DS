@@ -71,6 +71,7 @@ static C3D_TexEnv world_env;
 
 enum { SHADOW_ACTORS=7, SHADOW_VERTICES=72 };
 typedef struct {Point pos;float uv[2];uint8_t color[4];} ShadowVertex;
+#include "new_lights.h"
 static struct {
     C3D_Tex falloff;
     Point incoming[SHADOW_ACTORS];
@@ -305,7 +306,7 @@ static bool renderer_open(RoomId first,const char *stage,Player *player,bool you
     C3D_BindProgram(&program);
     projection_location=shaderInstanceGetUniformLocation(program.vertexShader,"projection");
     if (!actor_load(young,!old_model) || !effects_open()) goto fail;
-    if(stage && !old_model)shadows_open();
+    if(stage && !old_model){shadows_open();glow_open();}
     AttrInfo_Init(&actor_attr);
     AttrInfo_AddLoader(&actor_attr,0,GPU_FLOAT,3);
     AttrInfo_AddLoader(&actor_attr,1,GPU_FLOAT,2);
@@ -361,6 +362,7 @@ void room_close(void) {
     // Detaching the target drains queued draws before their inputs are freed.
     if (right_target) C3D_RenderTargetDelete(right_target);
     if (target) C3D_RenderTargetDelete(target);
+    if(glow.vertices){linearFree(glow.vertices);C3D_TexDelete(&glow.mask);glow.vertices=NULL;glow.count=0;}
     if(shadows.vertices){
         C3D_TexDelete(&shadows.falloff);linearFree(shadows.vertices);shadows.vertices=NULL;
     }
@@ -592,6 +594,8 @@ static void draw_eye(C3D_RenderTarget *screen,const C3D_Mtx *projection_eye,cons
     C3D_CullFace(GPU_CULL_NONE);
     if(!mission){
         campaign_queue_translucent(projection_location,&combined,director.exits);
+        if(glow.count && campaign_first_view(campaign_room_id())==0 && campaign_visible_transform(0))
+            alpha_submit(ALPHA_GLOW,&combined,0,&glow.binding,0,glow.count,&glow.mask,NULL,0);
         effects_queue(&combined,fx);particles_queue(&combined);
         alpha_finish();
         C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,projection_location,&combined);
@@ -707,7 +711,7 @@ static void render_frame(const Player *p,const Animation *anim,const Camera *cam
     }
     draw_timing.skin=svcGetSystemTick()-section;section=svcGetSystemTick();
     async_log_watch("effects");
-    if(!mission){prepare_shadows(visible,camera);campaign_prepare_weapon_effects(visible,count);particles_prepare(camera);}
+    if(!mission){prepare_shadows(visible,camera);glow_prepare(camera);campaign_prepare_weapon_effects(visible,count);particles_prepare(camera);}
     effects_prepare(fx,camera,zoom,!mission && director.controls && director.can_use);
     draw_timing.effects=svcGetSystemTick()-section;section=svcGetSystemTick();
     async_log_watch("draw-commands");

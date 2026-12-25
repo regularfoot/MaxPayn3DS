@@ -82,15 +82,24 @@ typedef struct {
 static ActorExtra *visuals;
 // Short, room-local lights on the same game clock as the muzzle sprites.
 enum { FLASHES=4 };
-typedef struct {Point source;unsigned room;float time;} ShotLight;
+typedef struct {Point source;unsigned room;float time;Point aim;} ShotLight;
 static ShotLight flashes[FLASHES];
 static void tick_flashes(float dt){
     for(unsigned i=0;i<FLASHES;i++)if(flashes[i].time>0)flashes[i].time-=dt;
 }
-static void light_shot(unsigned room,Point source){
+float campaign_flash_source(Point *src,Point *dir){
+    float best=0;
+    for(unsigned i=0;i<FLASHES;i++){
+        ShotLight f=flashes[i];
+        if(f.room!=campaign_room_id() || f.time<=best)continue;
+        *src=f.source;*dir=f.aim;best=f.time;
+    }
+    return best/.09f;
+}
+static void light_shot(unsigned room,Point source,Point aim){
     unsigned oldest=0;
     for(unsigned i=1;i<FLASHES;i++)if(flashes[i].time<flashes[oldest].time)oldest=i;
-    flashes[oldest]=(ShotLight){source,room,.09f};
+    flashes[oldest]=(ShotLight){source,room,.09f,aim};
 }
 static float face_tick_fraction;
 static void tick_face_expressions(float dt){
@@ -673,7 +682,7 @@ static void release_round(unsigned id,int gun,int side,bool quiet){
         if(id){if(!arsenals[id]->rounds[gun])return;arsenals[id]->rounds[gun]--;}
         else{if(!inventory.stock[gun].rounds)return;inventory.stock[gun].rounds--;hud_dirty=true;}
         eject_cases(id,gun,false,1,side);
-        if(!quiet && gun!=GRENADE && gun!=MOLOTOV)light_shot(e->room,muzzle);
+        if(!quiet && gun!=GRENADE && gun!=MOLOTOV)light_shot(e->room,muzzle,aim.forward);
         unsigned hand=side<0;
         MotionStyle *style=styles+id;
         const char *effect=quiet?NULL:item_weapon_effect(weapon_mesh(gun),NULL);
@@ -1761,6 +1770,14 @@ static void simulate_actors(Player *p,float dt) {
                     if(moving){st->position=actor->body.position;st->yaw=actor->body.yaw;}
                 }
                 if(!moving) moving=campaign_nav_step(paths+i,&st->position,&st->room,target,to->room,dt,stride,campaign_room_id(),&st->yaw,actor->body.crouched);
+                Point landing;
+                if(!moving && local && !destination && st->hostile && !strstr(ai,"static") &&
+                   to->room==st->room && campaign_nav_drop_target(paths+i,st->room,&landing) &&
+                   scene_npc_drop(&st->position,landing,stride,game_gravity(),&extra->air_velocity)){
+                    extra->jump=(Jump){.airborne=true};extra->dodge=JUMP;
+                    extra->shoot_dodge=false;moving=flying=true;
+                    campaign_nav_reset(paths+i);
+                }
             }
         }
         if(moving)actor->body.crouched=false;
@@ -2131,7 +2148,7 @@ static bool restore_state(const SaveHeader *h,const Checkpoint *c,Player *p,Jump
                         ActorExtra *v=visuals+i;*v=(ActorExtra){0};
                         memcpy(v,saved+i*actor_bytes,actor_bytes);
                         if(!isfinite(v->jump.velocity) || !isfinite(v->air_velocity.x) || !isfinite(v->air_velocity.z) ||
-                           ((v->dodge_remaining>0 || v->jump.airborne) &&
+                           ((v->dodge_remaining>0 || (v->jump.airborne && !(i && v->dodge==JUMP))) &&
                            (v->dodge<DODGE_FORWARD || v->dodge>DODGE_RIGHT)))return false;
                         if(v->grin_ms>2000)v->grin_ms=0;
                         if(!isfinite(v->seconds) || !isfinite(v->delay) || !isfinite(v->dodge_remaining) ||

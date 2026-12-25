@@ -14,7 +14,7 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
-from campaign_materials import material_rules, static_category, volumetric_material, volumetric_mesh
+from campaign_materials import material_rules, projected_light, static_category, volumetric_material, volumetric_mesh
 from campaign_source import levels, level_archive
 from max_payne_sdk.max_ldb import MaxLDBReader
 from native_texture import TEXEL_BYTES, texture, RGBA4, RGBA8
@@ -150,7 +150,7 @@ def verify(job):
                     solid_channels.extend([rule.channels]*int(valid.sum()))
                 if not rule.draw or not tris:continue
                 digest,alpha,opaque=diffuse(mat);material=mat.material_name.lower()
-                mode=2 if light_volume or volumetric_material(material) else int((alpha or not rule.depth_write) and rule.blend)
+                mode=2 if light_volume or volumetric_material(material) or projected_light(category, material) else int((alpha or not rule.depth_write) and rule.blend)
                 flag=(1 if mode==1 and rule.depth_write and (opaque or rule.channels) else 2 if alpha and mode==0 and rule.alpha_reference==127 else 0)
                 decal=category=='graffiti'
                 expected[owner,digest,mode,flag,decal]+=tris*3

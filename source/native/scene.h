@@ -34,6 +34,7 @@ bool scene_ground(Point feet,Hit *hit);
 bool scene_floor_trace(Point from,float length,Hit *hit);
 bool scene_support_trace(Point from,float length,Hit *hit);
 unsigned scene_floor_patch(const Hit *floor,float radius,Point *vertices,unsigned capacity);
+unsigned scene_wall_patch(const Hit *floor,float radius,Point *vertices,unsigned capacity);
 bool scene_fell_outside(Point feet,Point last_ground);
 typedef struct {float x,z;} HorizontalVelocity;
 HorizontalVelocity scene_air_velocity(HorizontalVelocity takeoff,HorizontalVelocity input,float steering);
@@ -77,6 +78,7 @@ typedef struct { float velocity; bool airborne; } Jump;
 #define SCENE_STEP_DOWN .60f
 bool scene_settle_step(Player *player,Jump *jump);
 typedef bool (*RoomBodyTrace)(unsigned room,Point start,Point direction,float length,Hit *hit);
+bool scene_npc_drop(Point *feet,Point target,float stride,float gravity,HorizontalVelocity *velocity);
 void scene_move_npc_grounded(Player *p,Jump *jump,float dx,float dz);
 bool scene_move_npc_step(Player *p,float dx,float dz,float target_height);
 void scene_move_npc_airborne(Player *p,Jump *jump,float dx,float dz,float dt,float gravity,

@@ -1374,9 +1374,10 @@ static void draw_layer(const Mesh *mesh,int loc,const C3D_Mtx *view,unsigned mod
             if(transform>=0){C3D_Mtx m;matrix(&m,prop->matrix);Mtx_Multiply(&placed,view,&m);matrix_ptr=&placed;}
             C3D_Tex *diffuse=world.textures+(b.base&TEXTURE_INDEX);
             C3D_Tex *light=world.textures+(b.light?b.light:1);
-            if(mode==1 && (b.base&DEPTH_DECAL)){
+            // Projected light keeps decal ordering and the same surface bias.
+            if((mode==1 || mode==2) && (b.base&DEPTH_DECAL)){
                 float bias=decal_depth_offset(matrix_ptr,mesh->vertices+at,b.count);
-                alpha_decal(matrix_ptr,world.blend_view,(C3D_BufInfo*)&mesh->binding,at,b.count,diffuse,light,bias);
+                alpha_decal(matrix_ptr,world.blend_view,(C3D_BufInfo*)&mesh->binding,at,b.count,diffuse,light,bias,mode==2);
             }else{
                 AlphaStyle style=mode==2?ALPHA_BEAM:mode==3?ALPHA_BEACON:ALPHA_WORLD;
                 if(mode==1 && (b.base&BLEND_SOLID_CORE))style=front_only?ALPHA_WORLD_DEPTH_CULLED:ALPHA_WORLD_DEPTH;
