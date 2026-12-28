@@ -19,6 +19,44 @@ def sha256(path):
 IMAGE_TYPES = ('.iso', '.xiso', '.mdf')
 
 
+PC_FILES = ('maxpayne.exe', 'x_data.ras', 'x_english.ras', 'x_music.ras',
+            'x_level1.ras', 'x_level2.ras', 'x_level3.ras')
+
+
+def source_folder(root):
+    """Find a Windows copy of the game beside the launcher."""
+    folders = [p for p in root.iterdir() if p.is_dir() and not p.name.startswith('.')
+               and all((p/name).is_file() for name in PC_FILES)]
+    if len(folders) > 1:
+        raise ValueError('Several Max Payne folders are beside the installer. Keep only one there.')
+    return folders[0] if folders else None
+
+
+def prepare_folder(folder, private):
+    """Rearrange a Windows copy for the converters; the game folder is only read."""
+    from pc_disc import prepare
+    from pc_executable import constructor
+    print('Checking the Max Payne folder...', flush=True)
+    constructor((folder/'maxpayne.exe').read_bytes())
+    digest = hashlib.sha256()
+    movies = sorted(p for p in (folder/'movies').iterdir() if p.is_file()) if (folder/'movies').is_dir() else []
+    for path in (*(folder/name for name in PC_FILES), *movies, Path(__file__).with_name('pc_disc.py')):
+        digest.update(path.name.lower().encode())
+        digest.update(bytes.fromhex(sha256(path)))
+    source_id = digest.hexdigest()
+    disc = private/'discs'/source_id[:16]
+    if not (disc/'.extracted').is_file():
+        if shutil.disk_usage(private).free < 6 << 30:
+            raise ValueError('At least 6 GiB free space is needed for first-time conversion.')
+        stage = disc.with_name(disc.name+'.partial')
+        if stage.exists(): shutil.rmtree(stage)
+        prepare(folder, stage)
+        (stage/'.extracted').write_text(source_id+'\n')
+        if disc.exists(): shutil.rmtree(disc)
+        stage.replace(disc)
+    return disc, source_id
+
+
 def source_image(root):
     candidates = [p for p in root.iterdir() if not p.name.startswith('.')
                   and p.suffix.lower() in IMAGE_TYPES and p.is_file()]
@@ -26,7 +64,7 @@ def source_image(root):
     if len(named) == 1:
         return named[0]
     if len(candidates) != 1:
-        raise ValueError('Place one original Xbox ISO, XISO or MDF beside the installer. '
+        raise ValueError('Place your Max Payne folder (Windows version) or one original Xbox ISO, XISO or MDF beside the installer. '
                          'If several are present, name just one max_payne.iso, max_payne.xiso or max_payne.mdf.')
     return candidates[0]
 
@@ -126,7 +164,7 @@ def conversion_steps(disc, source, native, campaign):
     # Same order and converters as the documented source build. No make, C
     # compiler, devkitARM or console SDK is installed on the player's computer.
     return [
-        ('Read disc', 'campaign_source.py', disc, source),
+        ('Read game files', 'campaign_source.py', disc, source),
         ('Menu and player assets', 'pack_native.py', disc, native),
         ('Campaign maps', 'pack_campaign.py', disc, campaign, '--texture-limit', '512'),
         ('Scripts', 'pack_campaign_events.py', source, campaign, '--disc', disc),
@@ -145,22 +183,22 @@ def conversion_steps(disc, source, native, campaign):
         ('Particles', 'pack_campaign_particles.py', disc, campaign/'particles.pak'),
         ('Projectiles and decals', 'pack_campaign_projectiles.py', disc, campaign/'projectiles.bin'),
         ('Movement', 'pack_campaign_moves.py', disc, campaign/'moves.anim'),
-        ('Disc movies', 'pack_campaign_movies.py', disc, campaign),
+        ('Movies', 'pack_campaign_movies.py', disc, campaign),
     ]
 
 
 def validate_assets(native, campaign, locale, disc=None):
-    from campaign_refs import validate
+    from campaign_refs import check_maps, validate
+    from check_engine_limits import check as check_engine_limits
     from pack_campaign_text import encode
     if (native/'language.txt').read_text().strip() != locale or (campaign/'language.txt').read_text().strip() != locale:
         raise ValueError('Converted language mismatch')
-    maps={f.stem for f in campaign.glob('*.mpc')}
-    if len(maps)!=69 or not {'tutorial','startup_level','part0_level1','p3_l7-3','end_combat'}<=maps:
-        raise ValueError('Missing campaign, opening or bonus map')
+    maps=check_maps(campaign)
+    check_engine_limits(campaign)
     for extension in ('evt','bounds','nav','surf','lights','dlg','blast'):
         if {f.stem for f in campaign.glob('*.'+extension)} != maps: raise ValueError('Incomplete '+extension+' files')
     for pattern, count in [('pages/*.565',211),('cast/*.actor',47),('cases/*.mesh',5),('weapons/*.mesh',13),
-                           ('weapons/*.motion',13),('weapons/*.fx',13),('loading/*.565',69)]:
+                           ('weapons/*.motion',13),('weapons/*.fx',13),('loading/*.565',len(maps))]:
         if len(list(campaign.glob(pattern))) != count: raise ValueError('Incomplete '+pattern)
     required=('transitions.bin','difficulty.bin','combatants.bin','skin_rules.bin','bones.bind','bones.rest',
               'poses.norm','bone_sets.bind','bones.tree','left_grip.bind','cues.bin','torso.bind',
@@ -184,7 +222,7 @@ def validate_assets(native, campaign, locale, disc=None):
         from xbox_disc import movie_source
         for name in MOVIES:
             if bool(movie_source(disc,name)) != (campaign/(name+'.mpv')).is_file():
-                raise ValueError('Incomplete disc movies: '+name)
+                raise ValueError('Incomplete movies: '+name)
         pages=campaign/'pages'
         if {p.stem for p in pages.glob('*.pan')} != {p.stem for p in pages.glob('*.565')} - {'black'}:
             raise ValueError('Incomplete graphic novel panel timings')
@@ -193,6 +231,20 @@ def validate_assets(native, campaign, locale, disc=None):
         verify_effects(disc,campaign)
         verify_lights(disc,campaign)
     validate(campaign)
+
+
+def copy_campaign(files, target):
+    """Write a campaign folder, complete or not at all."""
+    stage = target.with_name(target.name+'.partial')
+    if stage.exists(): shutil.rmtree(stage)
+    stage.mkdir(parents=True)
+    for name, source in files.items():
+        copy = stage/name
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, copy)
+        if copy.stat().st_size != source.stat().st_size: raise ValueError('Copied size mismatch: '+name)
+    if target.exists(): shutil.rmtree(target)
+    stage.replace(target)
 
 
 def package_prepared(root, native, campaign, destination, locale, disc=None):
@@ -210,15 +262,23 @@ def package_prepared(root, native, campaign, destination, locale, disc=None):
         path = root/'installer/code'/locale/name
         if sha256(path) != expected: raise ValueError('Engine checksum mismatch: '+name)
     files = {f.relative_to(native).as_posix(): f for f in native.rglob('*') if f.is_file() and f.suffix != '.partial'}
+    # The program alone is the 3DSX. Each version of the game has a folder beside
+    # it with its basic resources and its maps, so both can be on one SD card.
+    data = destination/('pc' if (campaign/'part1_level1.mpc').is_file() else 'xbox')
+    levels = {}
     for f in campaign.rglob('*'):
         relative = f.relative_to(campaign)
         if f.is_file() and f.suffix != '.partial' and relative.parts[0] not in ('sounds','pages-reading','pages-readable','pages-captions'):
-            files['campaign/'+relative.as_posix()] = f
-    destination.mkdir(parents=True, exist_ok=True)
-    print('Building and verifying the complete 3DSX. This can take a few minutes...', flush=True)
-    pack_3dsx(files,destination/'maxpayne.3dsx',root/'installer/code'/locale/'engine.bin')
+            levels[relative.as_posix()] = f
+    data.mkdir(parents=True, exist_ok=True)
+    print('Building and verifying the game files. This can take a few minutes...', flush=True)
+    copy_campaign(levels, data/'campaign')
+    code = root/'installer/code'/locale/'engine.bin'
+    pack_3dsx(files,data/'basic.dat',code)
+    # Left by earlier installers, which put the maps here.
+    if (destination/'campaign').exists(): shutil.rmtree(destination/'campaign')
     # Use one SD filename even if the player switches languages on a rerun.
-    for name, target in [('maxpayne.smdh', 'maxpayne.smdh'), (mini, 'MaxPayn3DS-Mini.cia')]:
+    for name, target in [('engine.bin', 'maxpayne.3dsx'), ('maxpayne.smdh', 'maxpayne.smdh'), (mini, 'MaxPayn3DS-Mini.cia')]:
         temp = destination/(target+'.partial')
         shutil.copyfile(root/'installer/code'/locale/name, temp)
         temp.replace(destination/target)
@@ -228,7 +288,7 @@ def package_prepared(root, native, campaign, destination, locale, disc=None):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1])
-    p.add_argument('--disc', type=Path, help='Already extracted Xbox disc (advanced)')
+    p.add_argument('--disc', type=Path, help='Max Payne folder of the Windows version, or an already extracted Xbox disc')
     p.add_argument('--image', type=Path, help='Xbox ISO/XISO/MDF (otherwise auto-detect beside launcher)')
     p.add_argument('--prepared', nargs=2, type=Path, metavar=('NATIVE','CAMPAIGN'), help='Use previously converted private assets (advanced)')
     p.add_argument('--language', choices=('auto','en','ru'), default='auto')
@@ -236,19 +296,22 @@ def main(argv=None):
     args = p.parse_args(argv); root = args.root.resolve(); private = root/'.installer'
     private.mkdir(exist_ok=True)
     if not (args.check_tools or args.prepared or args.disc or args.image):
-        args.image=source_image(root)
+        args.disc=source_folder(root)
+        if not args.disc: args.image=source_image(root)
     # Only the developer's local prepared-assets check skips downloading tools.
     if not args.prepared or args.check_tools: prepare_tools(root, private)
     if args.check_tools:
         check_tools(); return
-    from xbox_disc import revision, language
+    from xbox_disc import is_pc, revision, language
     os.environ['MP_LANG'] = args.language
     if args.prepared:
         native, campaign = (x.resolve() for x in args.prepared)
         locale = (campaign/'language.txt').read_text().strip()
         disc = args.disc.resolve() if args.disc else None
     else:
-        if args.disc:
+        if args.disc and is_pc(args.disc.resolve()):
+            disc, source_id = prepare_folder(args.disc.resolve(), private)
+        elif args.disc:
             disc = args.disc.resolve();revision(disc)
             print('Checking extracted disc...',flush=True);source_id=disc_fingerprint(disc)
         else:
@@ -258,7 +321,7 @@ def main(argv=None):
             disc = private/'discs'/source_id[:16]
             if not (disc/'.extracted').is_file():
                 if shutil.disk_usage(private).free < 12 << 30:
-                    raise ValueError('At least 12 GiB free space is needed for first-time disc conversion.')
+                    raise ValueError('At least 12 GiB free space is needed for the first conversion.')
                 from extract_xiso import extract
                 stage = disc.with_name(disc.name+'.partial')
                 if stage.exists(): shutil.rmtree(stage)
@@ -273,7 +336,7 @@ def main(argv=None):
             print('Additional Xbox revision: animation layout and action IDs verified.', flush=True)
         locale = language(disc)
         os.environ['MP_LANG'] = locale
-        print(f'Xbox disc: {revision_name}, language: {locale}', flush=True)
+        print(f'{"Windows copy" if revision_name == "PC" else "Xbox disc: "+revision_name}, language: {locale}', flush=True)
         work = private/'work'/(source_id[:16]+'-'+converter_fingerprint(root)[:10]+'-'+locale)
         source, native, campaign = (work/x for x in ('source','native','campaign'))
         work.mkdir(parents=True, exist_ok=True)
@@ -297,7 +360,7 @@ def main(argv=None):
             marker.write_text('ok\n')
     output = package_prepared(root, native, campaign, root/'installed/3ds/maxpayne', locale, disc)
     print('\nReady! Copy the 3ds folder from '+str(output.parents[1])+' to the ROOT of your SD card.\n'
-          'Keep your saves, settings and /3ds/maxpayne/maxpayne.3dsx on the SD card.\n'
+          'Keep your saves and settings on the SD card.\n'
           f'Launch via HBL or install /3ds/maxpayne/MaxPayn3DS-Mini.cia ({locale.upper()}) '
           'with FBI for HOME Menu. Reinstall Mini after updates.', flush=True)
 

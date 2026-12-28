@@ -1,7 +1,8 @@
-"""Read the sprite templates and their paired emitters from an Xbox RPS stream."""
+"""Read the sprite templates and their paired emitters from an RPS stream."""
 import hashlib
 import io
 from dataclasses import dataclass
+from PIL import Image
 from max_payne_sdk.max_type import parseType
 
 
@@ -32,13 +33,33 @@ def graph(values, at):
     return [values[i:i+channels] for i in range(at, end, channels)], end
 
 
-def parse_layers(raw):
+def read_values(raw):
+    """Return the numbers and names of a particle system, and the pictures inside it.
+
+    The Windows version stores every picture after its name. The Xbox version has
+    the picture's size there, and the pictures on separate sheets.
+    """
     stream = io.BytesIO(raw)
-    values = []
+    values, images = [], {}
     while stream.tell() < len(raw):
         values.append(parseType(stream))
-    if values[:2] != [96, 6]:
-        raise ValueError('Unsupported Xbox particle system')
+        if values[:2] == [96, 5] and isinstance(values[-1], str):
+            name = values[-1].lower()
+            size = parseType(stream)
+            data = stream.read(size)
+            if len(data) != size:
+                raise ValueError(f'Truncated particle picture {name}')
+            # A picture that was already given has the size 0.
+            data = images.setdefault(name, data) if data else images[name]
+            with Image.open(io.BytesIO(data)) as image:
+                values += [size, *image.size]
+    if values[:2] not in ([96, 6], [96, 5]):
+        raise ValueError('Unsupported particle system')
+    return values, images
+
+
+def parse_layers(raw):
+    values, _ = read_values(raw)
     result = []
     for i in range(len(values)):
         if values[i:i+4] != [48, 4, 32, 3]:

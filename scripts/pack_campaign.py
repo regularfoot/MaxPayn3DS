@@ -328,8 +328,8 @@ def verify_lights(disc, campaign):
             for extension in ('.lights', '.dlg'):
                 name = output.with_suffix(extension).name
                 if (scratch / name).read_bytes() != (campaign / name).read_bytes():
-                    raise ValueError(f'Light data differs from the supplied disc: {name}')
-    print(f'Point and cone lights verified against the supplied disc across {len(stages)} maps')
+                    raise ValueError(f'Light data differs from the supplied game files: {name}')
+    print(f'Point and cone lights verified against the supplied game files across {len(stages)} maps')
 
 
 def cached_sky_matches(path, headers):

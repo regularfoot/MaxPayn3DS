@@ -8,6 +8,13 @@ typedef struct {
     char tag[4],stage[32],room[48];
     uint32_t generation,signature,bytes,crc;
 } SaveHeader;
+// Saves of one version of the game. Unlocked modes, race times and settings
+// always stay in the shared folder.
+#define SAVE_SHARED "sdmc:/3ds/maxpayne"
+extern const char *save_folder;
+// Copies intact saves that belong to this version from the shared folder. Never
+// replaces a save, never touches the originals, and does it only once.
+void save_import(bool (*belongs)(const SaveHeader *header),void (*begin)(void));
 uint32_t save_hash(const void *data,size_t size);
 bool save_race_time(unsigned seconds,unsigned *best);
 unsigned save_unlocked_modes(void);

@@ -7,7 +7,7 @@
 typedef struct HostMatrix C3D_Mtx;
 #endif
 
-enum { CAMPAIGN_EXITS=8, CAMPAIGN_PROPS=256, CAMPAIGN_VIEWS=1+CAMPAIGN_EXITS+CAMPAIGN_EXITS*CAMPAIGN_EXITS };
+enum { CAMPAIGN_EXITS=8, CAMPAIGN_PROPS=512, CAMPAIGN_SAVED_PROPS=256, CAMPAIGN_VIEWS=1+CAMPAIGN_EXITS+CAMPAIGN_EXITS*CAMPAIGN_EXITS };
 typedef struct {
     uint32_t id,room,points;
     float transform[12];
@@ -25,6 +25,7 @@ unsigned campaign_upgrade_graphics(void);
 void campaign_close(void);
 bool campaign_enter(unsigned room);
 unsigned campaign_start(Player *player);
+unsigned campaign_prop_count(void);
 const char *campaign_room_name(void);
 unsigned campaign_room_id(void);
 bool campaign_body_contact(unsigned prop);

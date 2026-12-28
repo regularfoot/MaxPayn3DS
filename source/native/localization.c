@@ -27,6 +27,9 @@ bool localization_open(void){
             ok=strspn(key,"abcdefghijklmnopqrstuvwxyz0123456789_-")==(size_t)(zero-key);
             p=zero+1;zero=memchr(p,0,end-p);
             if(!ok || !zero){ok=false;break;}
+            // Data converted on Windows by older versions ends each line with one,
+            // and the game would draw it as a question mark.
+            if(zero>p && zero[-1]=='\r')zero[-1]=0;
             captions[i]=(Caption){key,p};p=zero+1;
             if(i && strcmp(captions[i-1].key,key)>=0)ok=false;
         }
@@ -48,6 +51,7 @@ const char *localization_key_for_saved_text(const char *text,size_t capacity){
     if(!capacity || !*text)return NULL;
     const char *key=NULL;
     size_t size=strlen(text);
+    if(text[size-1]=='\r')size--; // Saved while it was still drawn.
     for(unsigned i=0;i<count;i++){
         size_t n=strlen(captions[i].text);
         if(n>=capacity)n=capacity-1;

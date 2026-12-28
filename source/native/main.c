@@ -1,6 +1,7 @@
 #include "language.h"
 #include "version.h"
 #include "campaign_file.h"
+#include "data.h"
 #include "save.h"
 #include "render.h"
 #include "phone.h"
@@ -22,6 +23,19 @@
 
 u32 __ctru_heap_size=9u<<20;
 u32 __ctru_linear_heap_size=18u<<20;
+// Maps of the Windows version need more than the sizes that also fit an Old 3DS.
+// Take more where the console has plenty. Linked with --wrap in build_native.py.
+void __real___system_allocateHeaps(void);
+void __wrap___system_allocateHeaps(void);
+void __wrap___system_allocateHeaps(void){ // Runs before everything: must not allocate.
+    s64 limit=0,used=0;Handle h=0;ResourceLimitType type=RESLIMIT_COMMIT;
+    if(R_SUCCEEDED(svcGetResourceLimit(&h,CUR_PROCESS_HANDLE))){
+        svcGetResourceLimitLimitValues(&limit,h,&type,1);svcGetResourceLimitCurrentValues(&used,h,&type,1);
+        svcCloseHandle(h);
+    }
+    if(limit-used>=(80<<20)){__ctru_heap_size=20u<<20;__ctru_linear_heap_size=36u<<20;}
+    __real___system_allocateHeaps();
+}
 
 static FILE *journal;
 static void memory_report(const char *stage,u64 since) {
@@ -485,10 +499,6 @@ static void preload_slots(void *unused){
     for(unsigned i=2;i<=SAVE_BONUS;i++)save_menu_info(i,&header);
 }
 
-#ifdef MP_MINI_CIA
-#include "mini.h"
-#endif
-
 int main(void) {
     u64 begin=svcGetSystemTick();
     // Reserve the larger top buffers before any UI/GPU output is queued.
@@ -502,12 +512,26 @@ int main(void) {
     mkdir("sdmc:/3ds/maxpayne",0777);
     journal=async_log_open("sdmc:/3ds/maxpayne/native.log");
     if(journal)fputs("BUILD " MP_VERSION " touch_ui=1 selectable_voice=1 async_io=1\n",journal);
-#ifdef MP_MINI_CIA
-    bool mounted=mount_game();
-#else
-    bool mounted=R_SUCCEEDED(romfsInit());
-#endif
+    unsigned found=data_find();
+    DataVersion version=found==DATA_BOTH?data_last(enhanced?DATA_PC:DATA_XBOX):
+                        found==1u<<DATA_PC?DATA_PC:found==1u<<DATA_XBOX?DATA_XBOX:DATA_OWN;
+    bool mounted=data_open(version),leaving=false;
     bool ready=mounted && ui_init((u16*)gfxGetFramebuffer(GFX_BOTTOM,GFX_LEFT,NULL,NULL),enhanced);
+    if(ready && found==DATA_BOTH) {
+        // The question already uses the menu pictures of the version played last.
+        int choice=ui_version(version);
+        leaving=choice<0;
+        if(!leaving && choice!=(int)version) {
+            data_close();
+            version=(DataVersion)choice;
+            mounted=data_open(version);
+            ready=mounted && ui_init((u16*)gfxGetFramebuffer(GFX_BOTTOM,GFX_LEFT,NULL,NULL),enhanced);
+        }
+        if(!leaving && ready)data_remember(version);
+        if(leaving)ready=false;
+    }
+    if(journal)fprintf(journal,"DATA %s\n",version==DATA_PC?"pc":version==DATA_XBOX?"xbox":"in the program");
+    if(ready)data_import_saves(version,ui_importing_saves);
     // The retail introduction (including the developer/publisher logos) belongs
     // to application startup, before the menu, rather than each new campaign.
     if(ready) {
@@ -541,19 +565,17 @@ int main(void) {
                 ui_notice(MP_TEXT("Ошибка загрузки уровня","Could not load level"));
             } else memory_report("MENU_RETURN",begin);
         }
-    } else {
+    } else if(!leaving) {
         consoleInit(GFX_BOTTOM,NULL);
-#ifdef MP_MINI_CIA
-        puts("MaxPayn3DS Mini " EXPECTED_LANG "\nCheck the matching full game at\n" GAME_PATH "\nSTART exits.");
-#else
-        puts("Could not load the menu artwork. START exits.");
-#endif
+        puts("MaxPayn3DS " MP_TEXT("(Russian)","(English)") "\n\nNo complete game data in this language.\n"
+             "The SD card needs the folder\n/3ds/maxpayne/pc or /3ds/maxpayne/xbox\n"
+             "with basic.dat and campaign inside.\n\nSTART exits.");
         while(aptMainLoop()){hidScanInput();if(hidKeysDown()&KEY_START) break;gspWaitForVBlank();}
     }
     gyro_close();
     bank_close();
     if (journal) fclose(journal);
-    if (mounted) romfsExit();
+    if (mounted) data_close();
     gfxExit();
     return 0;
 }

@@ -1,13 +1,17 @@
 # Click-to-build tools
 
 Double-click `Install-Windows.bat` (64-bit Windows) or `Install-macOS.command`
-(Intel or Apple Silicon). Extract the entire project ZIP first and place one original Xbox
-image (.iso, .xiso or .mdf) beside the launchers. The filename can vary.
+(Intel or Apple Silicon). Extract the entire project ZIP first and place your
+installed Max Payne folder (Windows version) or one original Xbox image (.iso, .xiso
+or .mdf) beside the launchers. The name can vary. If both are there, the folder is used.
 
-The result is the usual complete `installed/3ds/maxpayne/maxpayne.3dsx`, with
-all game resources embedded, plus `maxpayne.smdh` and `MaxPayn3DS-Mini.cia`. Copy the `3ds` folder inside
+The result is in `installed/3ds/maxpayne/`: `maxpayne.3dsx`, `maxpayne.smdh` and
+`MaxPayn3DS-Mini.cia`, and a folder with the game data: `pc` from the Windows version,
+`xbox` from an Xbox image. In it, `basic.dat` holds menus and basic graphics (a 3DSX
+with RomFS, under another name so that the launcher does not list it) and `campaign`
+holds the levels. Copy the `3ds` folder inside
 `installed` to the SD root. Keep saves and settings. For [HOME Menu](../README.md#home-menu),
-install the included Mini CIA via FBI. Keep the 3DSX at the path above on the SD
+install the included Mini CIA via FBI. Keep the data folder at the path above on the SD
 card. Mini reads its data and checks the interface language at startup. HBL
 continues to work without installing Mini.
 
@@ -30,8 +34,8 @@ game data are not guaranteed to work.
 `code/en/engine.bin` and `code/ru/engine.bin` are precompiled port-code inputs
 without RomFS or Xbox assets. They are not the finished game and should not be
 copied to the console. `code.json` records their hashes and source fingerprint.
-The builder appends and verifies an ordinary embedded level-3 RomFS, producing
-the same self-contained 3DSX format as the manual SDK build. The two Mini CIAs in `code/en` and
+The builder appends and verifies an ordinary embedded level-3 RomFS to make
+`basic.dat`. The manual SDK build still makes one self-contained 3DSX, which works too. The two Mini CIAs in `code/en` and
 `code/ru` use the same engine compiled with `MP_MINI_CIA`. The installer verifies
 the matching CIA against `code.json` before copying it. Developers refreshing
 both sets of binaries need the SDK and makerom 0.19.0 on PATH (or set `MAKEROM`
@@ -46,7 +50,7 @@ make installer-code
 ```
 
 Both launchers accept `--check-tools` to test their private tools without a disc.
-Advanced users may pass `--image /path/to/disc.iso`, `--disc /path/to/extracted`,
+Advanced users may pass `--image /path/to/disc.iso`, `--disc /path/to/folder-or-extracted-disc`,
 or `--language en` / `--language ru`. Conversion steps are recorded privately;
 rerunning after an interruption resumes completed steps. Errors are recorded
 in `.installer/install.log`. The two reference Xbox revisions are listed in the

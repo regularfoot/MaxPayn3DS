@@ -1,6 +1,6 @@
 # MaxPayn3DS
 
-**MaxPayn3DS** is a fan-made native Max Payne port for **Old 3DS and New 3DS**, playable from the HOME Menu or the Homebrew Launcher. You need your own supported Xbox copy.
+**MaxPayn3DS** is a fan-made native Max Payne port for **Old 3DS and New 3DS**, playable from the HOME Menu or the Homebrew Launcher. You need your own copy of the game: the Windows version (New 3DS only) or a supported Xbox version.
 
 **0.4.7** fixes the decontamination chamber in Part III, Chapter 3. If the door stayed shut after the mines exploded, update and reload a save from before the shot. [Full changelog](CHANGELOG.md) · [Graphics roadmap](docs/graphics-roadmap.md)
 
@@ -8,7 +8,7 @@
 
 ![MaxPayn3DS — a comic portrait of Max beside subway and shoot-dodge gameplay screenshots](docs/maxpayn3ds-poster.png)
 
-This project is intended for personal use with data from your own copy of Max Payne for Xbox. Build locally from your original Xbox disc image. Keep the resulting game data and 3DSX for your own use.
+This project is intended for personal use with data from your own copy of Max Payne for Windows or Xbox. Build locally from your installed Windows game folder or your original Xbox disc image. Keep the resulting game data and 3DSX for your own use.
 
 ## How it plays
 
@@ -74,16 +74,34 @@ Panels fade in with the narration using the timing from your Xbox copy. Press **
 
 The click-to-build scripts are in the **current repository ZIP**. They prepare a
 private Python environment and conversion tools automatically, then build the
-same **complete, self-contained 3DSX** used by previous releases. No separate
-game-data file is installed on the console.
+game for your SD card: a small `maxpayne.3dsx`, which is the program, and a folder
+with the game data beside it, `pc` or `xbox`. Most updates replace only the small file.
 
 1. [Download the current project ZIP](https://github.com/regularfoot/MaxPayn3DS/archive/refs/heads/main.zip) and **extract the entire folder**.
-2. Put one uncompressed original Xbox image (**.iso**, **.xiso** or **.mdf**) beside the launchers. Any filename works. If several images are present, name just one `max_payne.iso`, `max_payne.xiso` or `max_payne.mdf` to select it. PC/Steam and PlayStation images are not supported.
+2. Put your copy of the game beside the launchers:
+   - **Windows version (New 3DS only):** your installed `Max Payne` folder, with `maxpayne.exe` and the `x_*.ras` files. It is only read, never changed. A `maxpayne.exe` that a store has encrypted cannot be read. Only an English copy has been tried. If an Xbox image is there too, the folder is used.
+   - **Xbox version (Old and New 3DS):** one uncompressed original Xbox image (**.iso**, **.xiso** or **.mdf**) beside the launchers. Any filename works. If several images are present, name just one `max_payne.iso`, `max_payne.xiso` or `max_payne.mdf` to select it. PlayStation images are not supported.
 3. Double-click **`Install-Windows.bat`** on 64-bit Windows, or **`Install-macOS.command`** on macOS (Intel or Apple Silicon).
-4. Wait for **Ready!** First launch downloads tools; disc conversion can take a while. It needs an internet connection and at least 12 GiB free space. If interrupted, rerun the same launcher to resume completed conversion steps.
+4. Wait for **Ready!** First launch downloads tools; the conversion can take a while. It needs an internet connection and at least 12 GiB free space. If interrupted, rerun the same launcher to resume completed conversion steps.
 5. Copy the **`3ds` folder inside `installed`** to the **root of your SD card**. Keep your saves and settings. Launch through HBL or follow the HOME Menu instructions below.
 
-The installer puts `maxpayne.3dsx`, `maxpayne.smdh` and the matching `MaxPayn3DS-Mini.cia` in `3ds/maxpayne/`. HBL players can skip the CIA.
+The installer puts `maxpayne.3dsx`, `maxpayne.smdh`, the matching `MaxPayn3DS-Mini.cia` and the data folder in `3ds/maxpayne/`. HBL players can skip the CIA.
+
+```
+3ds/maxpayne/
+  maxpayne.3dsx     the program
+  pc/               Windows version: basic.dat, campaign/ and its saves
+  xbox/             Xbox version: the same
+```
+
+To have both versions, run the installer once for each. The game then asks at the
+start which one to play; with one folder it starts that one. Each version has its own
+saves. Settings and unlocked modes are shared.
+
+**From an earlier release:** a complete `maxpayne.3dsx` with the data inside still works.
+You can also keep its data for the new program: copy that file to `3ds/maxpayne/xbox/basic.dat`.
+At the first start the game copies your saves to the version they belong to. The
+originals stay where they are.
 
 The two [verified disc revisions](#build-and-install) keep their original defaults
 (Russian for the tested PAL copy and English for NTSC-U). The installer also
@@ -98,21 +116,23 @@ SHA-256 if shown. Keep the image and game files private.
 The scripts keep tools and work files in `.installer/` beside the project. They
 do not require administrator privileges or change system Python. Neither a
 compiler nor the 3DS SDK needs to be installed by the player: audited precompiled
-port code is included as a build input, without any Xbox resources.
+port code is included as a build input, without any game resources.
 
 ### HOME Menu
 
-1. Keep the **full game** at `/3ds/maxpayne/maxpayne.3dsx` on your SD card. Mini reads its resources directly from this file.
+1. Keep the **`pc` or `xbox` folder**, or a complete 3DSX of an earlier release, in `/3ds/maxpayne/` on your SD card. Mini reads the game data directly from there.
 2. On a 3DS with custom firmware, open **FBI → SD → 3ds → maxpayne** and install **MaxPayn3DS-Mini.cia**.
 3. Return to the HOME Menu and launch MaxPayn3DS. Both launch methods share your saves and settings.
 
 **Have a full 0.4.3–0.4.6 3DSX?** Keep it at the path above and update Mini to get the decontamination chamber fix when launching from the HOME Menu. Rebuild the 3DSX to update HBL, or to get the map fixes introduced in 0.4.6 if your 3DSX is older. Download [Mini EN](https://github.com/regularfoot/MaxPayn3DS/releases/download/v0.4.7/MaxPayn3DS-Mini-EN.cia) or [Mini RU](https://github.com/regularfoot/MaxPayn3DS/releases/download/v0.4.7/MaxPayn3DS-Mini-RU.cia) to your SD card and install it with FBI. Choose the **interface language** of your build, regardless of the selected voice track. Both use the same title ID, so install only one. Mini contains the engine and HOME Menu assets. It cannot run by itself. Launch from HOME Menu to use the updated engine. HBL uses the version in the 3DSX.
 
-**Updating both launch methods** — Extract the latest release into a fresh folder and run the installer with your Xbox image. Copy the three generated files over the old ones, then reinstall Mini with FBI to update its engine. Keep your saves and settings in `3ds/maxpayne/`.
+**Updating both launch methods** — Extract the latest release into a fresh folder and run the installer with your game. Copy the generated `3ds` folder over the old one, then reinstall Mini with FBI to update its engine. Keep your saves and settings in `3ds/maxpayne/`.
 
 <a id="build-and-install"></a>
 
 ## Build and install from source
+
+These steps are for the Xbox version. For the Windows version, use the installer above.
 
 Install devkitARM, libctru, Citro3D, FFmpeg, liblz4, and Python 3.11 or newer with Pillow, NumPy, and Unicorn. Add the source directories of [dade](https://github.com/Tatsh/dade/tree/8fcd00aa194cfdbc1cee27fdf94c29502b012290) and [max_payne_sdk](https://github.com/m0nstr0/max_payne_ldb_importer/tree/708a64a3ff81c7ed645549ffcf3f451b91c5ba3d) to `PYTHONPATH`. Set `DEVKITPRO` to your SDK directory. On systems without a supported system font, set `MP_UI_FONT` to a TrueType font with Latin and Cyrillic glyphs.
 

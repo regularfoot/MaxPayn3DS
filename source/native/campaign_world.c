@@ -249,6 +249,7 @@ unsigned campaign_start(Player *player) {
 }
 const char *campaign_room_name(void) {return world.info.name;}
 unsigned campaign_room_id(void) {return world.current;}
+unsigned campaign_prop_count(void) {return world.h.props;}
 unsigned campaign_exit_count(void) {return world.info.exits;}
 const CampaignExit *campaign_room_exit(unsigned room,unsigned slot){
     if(room>=world.h.rooms || slot>=world.rooms[room].info.exits)return NULL;

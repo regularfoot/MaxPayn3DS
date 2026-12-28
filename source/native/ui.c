@@ -814,6 +814,40 @@ static void calibrate_gyro(void){
         ui_notice(MP_TEXT("Гироскоп откалиброван","Gyroscope calibrated"));
     }else if(result==GYRO_CALIBRATION_MOVED)ui_notice(MP_TEXT("Консоль двигалась. Повторите калибровку.","Movement detected. Please calibrate again."));
 }
+static TouchRect version_rect(int i){return (TouchRect){10,52+i*82,300,72};}
+int ui_version(int selected){
+    static const char *names[]={MP_TEXT("Версия для ПК","PC Version"),MP_TEXT("Версия для Xbox","Xbox Version")};
+    const char *notes[]={new_model?MP_TEXT("Уровни в полном размере","Full-size levels"):
+                                   MP_TEXT("Большим уровням нужна New 3DS","The larger levels need a New 3DS"),
+                         MP_TEXT("Уровни разделены на части","Levels split into smaller parts")};
+    ui_title();
+    bool dirty=true;
+    while(aptMainLoop()){
+        if(dirty){
+            heading(MP_TEXT("Какую версию запустить?","Which version?"));
+            for(int i=0;i<2;i++){
+                TouchRect r=version_rect(i);
+                box(r.x,r.y,r.w,r.h,i==selected?DARKRED:PANEL);
+                if(i==selected)box(r.x,r.y,3,r.h,ACCENT);
+                text_px(r.x+14,r.y+12,20,names[i],PAPER,r.x+r.w-8);
+                text_px(r.x+14,r.y+42,14,notes[i],MUTED,r.x+r.w-8);
+            }
+            footer(MP_TEXT("У каждой версии свои сохранения","Each version has its own saves"));
+            flush();dirty=false;
+        }
+        hidScanInput();
+        uint32_t down=menu_keys(hidKeysDown());
+        if(down&KEY_TOUCH){
+            touchPosition p;hidTouchRead(&p);
+            for(int i=0;i<2;i++)if(inside(version_rect(i),p.px,p.py))return i;
+        }
+        if(down&(KEY_A|KEY_START))return selected;
+        if(down&(KEY_DUP|KEY_DDOWN)){selected=(down&KEY_DDOWN)!=0;dirty=true;}
+        gspWaitForVBlank();
+    }
+    return -1;
+}
+void ui_importing_saves(void){ui_status(MP_TEXT("Перенос сохранений...","Taking over saves..."));}
 static UiChoice menu_loop(bool paused,bool can_save,UiPauseFrame redraw,void *context) {
     allow_save=can_save;refresh_shortcuts(paused);
     bool listed=false;

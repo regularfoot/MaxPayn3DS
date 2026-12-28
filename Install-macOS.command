@@ -6,7 +6,7 @@ if [ ! -f scripts/install_game.py ]; then
   echo "Extract the entire project ZIP before running this file."
   exit 1
 fi
-echo "MaxPayn3DS - prepare your own Xbox copy"
+echo "MaxPayn3DS - prepare your own copy of the game"
 echo "First run downloads tools. No administrator password is needed."
 mkdir -p .installer/tools
 case "$(uname -m)" in

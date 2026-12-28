@@ -2,7 +2,7 @@
 #define MP_DIRECTOR_H
 #include "room.h"
 #include <stdio.h>
-enum { DIRECTOR_NONE=65535,DIRECTOR_EXITS=256,DIRECTOR_NOTES=24 };
+enum { DIRECTOR_NONE=65535,DIRECTOR_EXITS=256,DIRECTOR_NOTES=24,DIRECTOR_PROPS=512 };
 enum EventType { EV_START,EV_SWITCH,EV_SEND,EV_ENTITY,EV_LEAVE,EV_ARRIVE,EV_RETURN,EV_DEATH,EV_ACTIVATE,EV_SPECIAL,EV_FIRST_PICKUP,EV_PICKUP,EV_POSE,EV_CAMERA };
 typedef struct {
     uint16_t name,model,state,flags,room,prop,exit,pair,trigger,first_event,events,first_clip;
@@ -25,7 +25,7 @@ typedef struct {
     uint16_t notes[DIRECTOR_NOTES],note_count,next_level,objective,camera;
     CameraPath path;
     float speed,speed_target,speed_remaining;
-    float pause_remaining[256];
+    float pause_remaining[DIRECTOR_PROPS];
     uint32_t acoustic_revision[128];
     unsigned count;
     const EntityDef *def;
@@ -42,6 +42,9 @@ bool director_open(const char *stage,DirectorAction external,FILE *journal);
 void director_close(void);
 uint32_t director_signature(void);
 bool director_signature_matches(uint32_t value);
+// The same for a stage that is not open. Remembers the last one, so not for use
+// after another version of the game was opened.
+bool director_stage_matches(const char *stage,uint32_t value);
 bool director_valid_state(void);
 void director_preload_sounds(void (*preload)(const char *group,const char *name));
 void director_start(void);

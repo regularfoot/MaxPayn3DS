@@ -40,7 +40,7 @@ def narration_paths(pages_script, story_script):
             raise ValueError(f'Conflicting narration for {stem}')
         paths[stem] = source
     if not paths:
-        raise ValueError('No graphic novel pages found on disc')
+        raise ValueError('No graphic novel pages found in the game files')
     return paths
 
 
@@ -58,7 +58,7 @@ def sources(disc, pages):
              if p.suffix.lower() == '.wav'}
     missing = {path for path in paths.values() if path and path not in waves}
     if missing:
-        raise ValueError(f'Missing graphic novel recordings on disc: {sorted(missing)}')
+        raise ValueError(f'Missing graphic novel recordings in the game files: {sorted(missing)}')
     return {stem: waves[path] if path else None for stem, path in paths.items()}
 
 

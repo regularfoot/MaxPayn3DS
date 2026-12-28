@@ -8,7 +8,7 @@ import sys
 from verify_retail_animations import verify as verify_animations
 from verify_weapon_effects import verify as verify_weapon_effects
 from tempfile import TemporaryDirectory
-from campaign_refs import validate
+from campaign_refs import check_maps, validate
 from campaign_romfs import verify_image
 from pack_campaign import verify_lights
 from pack_campaign_text import encode as encode_texts
@@ -26,9 +26,7 @@ def package(assets,campaign,elf,smdh,output,tool):
         stamp=folder/'language.txt'
         if stamp.is_file() and stamp.read_text().strip()!=locale:
             raise ValueError(f'Rebuild {folder} with MP_LANG={locale}')
-    maps={p.stem for p in campaign.glob('*.mpc')}
-    if len(maps)!=69 or not {'tutorial','startup_level','part0_level1','p3_l7-3','end_combat'}<=maps:
-        raise ValueError('Missing campaign, opening or bonus map')
+    maps=check_maps(campaign)
     for extension in ('evt','nav','bounds','surf','lights','dlg'):
         if maps!={p.stem for p in campaign.glob('*.'+extension)}:
             raise ValueError('Incomplete '+extension+' tables')
@@ -39,9 +37,9 @@ def package(assets,campaign,elf,smdh,output,tool):
         if bool(movie_source(disc,name)) != (campaign/(name+'.mpv')).is_file():
             raise ValueError(f'Rebuild campaign movie data for {name}')
     for pattern,expected in [('cast/*.actor',47),('cases/*.mesh',5),('pages/*.565',211),('pages/*.pan',210),
-                             ('weapons/*.mesh',13),('weapons/*.motion',13),('weapons/*.fx',13),('loading/*.565',69)]:
+                             ('weapons/*.mesh',13),('weapons/*.motion',13),('weapons/*.fx',13),('loading/*.565',len(maps))]:
         if len(list(campaign.glob(pattern)))!=expected:raise ValueError('Incomplete '+pattern)
-    if not (assets/"weapons.ui").is_file():raise ValueError("Missing Xbox weapon icon atlas")
+    if not (assets/"weapons.ui").is_file():raise ValueError("Missing weapon icon atlas")
     for name in ('menu.ui','pause.tex'):
         if not (assets/name).is_file():raise ValueError('Missing '+name)
     verify_animations(disc,campaign)

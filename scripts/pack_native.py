@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the native menu, characters and Tutorial and Prologue rooms from a local Xbox disc."""
+"""Build the native menu, characters and Tutorial and Prologue rooms from the local game."""
 import argparse
 from collections import defaultdict
 from io import BytesIO
@@ -14,7 +14,7 @@ from PIL import Image, ImageFilter, ImageOps
 from dade.maxpayne import ldb, ras
 
 from native_texture import texture
-from xbox_disc import archive_root, language
+from xbox_disc import archive_root, is_pc, language
 
 
 def member(archive, path):
@@ -57,10 +57,10 @@ def marker(data, name):
     return struct.unpack_from('<12f', data, at), data[at + 98]
 
 
-def pack_room(data, level, index, dest, sky, *, house=False, extra=None):
+def pack_room(data, level, index, dest, sky, ids, *, house=False, extra=None):
     import numpy as np
-    from pack_mission import ROOMS, IDS, markers, HOUSE_ROOMS, HOUSE_IDS, house_markers
-    rooms, ids = (HOUSE_ROOMS, HOUSE_IDS) if house else (ROOMS, IDS)
+    from pack_mission import ROOMS, markers, HOUSE_ROOMS, house_markers
+    rooms = HOUSE_ROOMS if house else ROOMS
     spawn_name = '::'+rooms[index]+'::Jumppoint '+('01' if index==3 else '00') if house and extra is None else ('::startroom::w1' if house else '::StartRoom::Jumppoint 00')
     spawn, _ = marker(data, spawn_name)
     room_name,room_id = extra or (rooms[index],ids[index])
@@ -182,7 +182,7 @@ def pack_room(data, level, index, dest, sky, *, house=False, extra=None):
     with dest.open('wb') as out:
         out.write(struct.pack('<4s4I4f', b'MPR6', len(textures), len(draws), count,
                               sum(map(len,collision.values()))//40,*spawn[9:],math.atan2(spawn[6],spawn[8])))
-        out.write(bytes(368) if extra else (house_markers if house else markers)(data,marker,index))
+        out.write(bytes(368) if extra else house_markers(data,marker,index) if house else markers(data,marker,index,ids))
         out.write(struct.pack('<5I',*(len(collision[g])//40 for g in range(5))))
         for t in textures:
             out.write(t)
@@ -208,11 +208,11 @@ if __name__ == '__main__':
     from pack_ui import lower_ui
     lower_ui(archives,args.output,locale)
     write_screen(member(archives/'x_english.ras', 'data/menu/bitmaps/menu_bg_mainmenu.dds'), args.output/'menu.565')
-    from pack_mission import IDS, HOUSE_IDS
+    from pack_mission import IDS, PC_IDS, HOUSE_IDS
     from pack_neighbours import portals, worldsphere, link_room
     for house,archive,path,sky_name,ids,names in (
-        (False,'x_data','front_end/Tutorial','bronx',IDS,('start','alley','street','subway','sidealley','deadend')),
-        (True,'x_level1','part1a/P0_L1','sunset',HOUSE_IDS,('home','homephone','homeliving','homestairs'))):
+        (False,'x_data','front_end/Tutorial','bronx',PC_IDS if is_pc(args.disc) else IDS,('start','alley','street','subway','sidealley','deadend')),
+        (True,'x_level1','part1/part0_level1' if is_pc(args.disc) else 'part1a/P0_L1','sunset',HOUSE_IDS,('home','homephone','homeliving','homestairs'))):
         data=member(archives/(archive+'.ras'),'data/database/levels/'+path+'.ldb')
         level=ldb.read_level(data)
         neighbours=portals(data)
@@ -220,14 +220,14 @@ if __name__ == '__main__':
         with TemporaryDirectory() as scratch:
             raw=Path(scratch)
             for index,room_id in enumerate(ids):
-                pack_room(data,level,index,raw/f'{room_id}.room',sky,house=house)
+                pack_room(data,level,index,raw/f'{room_id}.room',sky,ids,house=house)
             if not house:
                 (args.output/'street.nav').write_bytes((raw/'street.nav').read_bytes())
             for room_id in ids:
                 for _,_,_,dest,room_name in neighbours[room_id]:
                     destfile=raw/f'{dest}.room'
                     if not destfile.exists():
-                        pack_room(data,level,-1,destfile,(),house=house,extra=(room_name,dest))
+                        pack_room(data,level,-1,destfile,(),ids,house=house,extra=(room_name,dest))
             for room_id,name in zip(ids,names,strict=True):
                 link_room(raw/f'{room_id}.room',neighbours[room_id],ids,len(IDS) if house else 0,
                           args.output/(name+'.room'))

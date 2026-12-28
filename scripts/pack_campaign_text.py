@@ -11,6 +11,7 @@ def encode(directory):
         if not re.fullmatch(r'[a-z0-9_-]{1,100}',path.stem):
             raise ValueError('Invalid caption key: '+str(path))
         text=path.read_bytes().split(b'\n',1)[0]  # Same first line as fgets.
+        text=text.rstrip(b'\r')  # Files written on Windows. The game would draw it as '?'.
         if b'\0' in text:raise ValueError('NUL in caption: '+str(path))
         rows.append(path.stem.encode()+b'\0'+text+b'\0')
     if not rows:raise ValueError('No captions')

@@ -1,4 +1,4 @@
-"""Verify weapon-local origins and muzzle event names against the Xbox archive."""
+"""Verify weapon-local origins and muzzle event names against the supplied game files."""
 import mmap
 from pathlib import Path
 import re
@@ -30,7 +30,7 @@ def verify(disc, campaign):
             if name and name not in effects:raise ValueError('Missing muzzle particle definition: '+name)
             checked+=1
     if checked!=13:raise ValueError('Incomplete weapon effect table')
-    print('All 13 Xbox weapon-local origins and muzzle events verified; melee has no invented fire',flush=True)
+    print('All 13 original weapon-local origins and muzzle events verified; melee has no invented fire',flush=True)
 
 
 if __name__=='__main__':

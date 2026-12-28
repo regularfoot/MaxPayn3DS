@@ -24,6 +24,7 @@ typedef struct {float v[12];} Affine;
 typedef struct {Affine local;uint16_t parent,child,sibling,entity;bool active,blocked,panel,invalid_contact,damaging,lethal;unsigned stamp;} PropMotion;
 static const Affine identity={{1,0,0,0,1,0,0,0,1,0,0,0}};
 static PropMotion motion[CAMPAIGN_PROPS];
+_Static_assert((unsigned)DIRECTOR_PROPS==(unsigned)CAMPAIGN_PROPS,"one pause timer per prop");
 typedef struct {char magic[4];uint32_t entities,events,clips,messages,strings,bytes;} ScriptHeader;
 typedef struct {uint16_t sensor,leaf;} PushDoor;
 typedef struct {
@@ -403,6 +404,18 @@ static bool find_scripted_combatants(void){
     return true;
 }
 static uint32_t stage_signature(void);
+// Attaches everything to the next object above it that has a shape.
+static bool resolve_parents(const EntityDef *def,Transform *transform,unsigned count) {
+    for(unsigned i=0;i<count;i++) {
+        uint16_t parent=transform[i].parent;
+        unsigned hops=0;
+        while(parent<count && def[parent].prop==DIRECTOR_NONE && hops++<count)
+            parent=transform[parent].parent;
+        if(parent!=DIRECTOR_NONE && (parent>=count || parent==i || def[parent].prop>=CAMPAIGN_PROPS || hops>count))return false;
+        transform[i].parent=parent;
+    }
+    return true;
+}
 bool director_open(const char *stage,DirectorAction action,FILE *journal) {
     director_close();
     if(!stage || strlen(stage)>31 || strspn(stage,"abcdefghijklmnopqrstuvwxyz0123456789_-")!=strlen(stage)) return false;
@@ -429,14 +442,7 @@ bool director_open(const char *stage,DirectorAction action,FILE *journal) {
             Track track=prog.tracks[i];
             ok=track.first<=prog.nframes && track.count<=prog.nframes-track.first && track.count!=1;
         }
-        for(unsigned i=0;ok && i<h->entities;i++) {
-            uint16_t parent=prog.transform[i].parent;
-            unsigned hops=0;
-            while(parent<h->entities && prog.def[parent].prop==DIRECTOR_NONE && hops++<h->entities)
-                parent=prog.transform[parent].parent;
-            ok=parent==DIRECTOR_NONE || (parent<h->entities && parent!=i && prog.def[parent].prop<CAMPAIGN_PROPS && hops<=h->entities);
-            if(ok) prog.transform[i].parent=parent;
-        }
+        ok=ok && resolve_parents(prog.def,prog.transform,h->entities);
     }
     fclose(f);
     if(!ok || !h->bytes || prog.strings[h->bytes-1]) goto fail;
@@ -1338,6 +1344,43 @@ static uint32_t stage_signature(void) {
     if(prog.transform) signature^=save_hash(prog.transform,prog.h.entities*sizeof(Transform)) ^
         save_hash(prog.tracks,prog.h.clips*sizeof(Track)) ^ save_hash(prog.frames,prog.nframes*sizeof(Affine));
     return signature;
+}
+static bool hash_records(FILE *f,size_t size,uint32_t count,uint32_t *signature) {
+    size_t bytes=size*count;
+    if(!bytes){*signature^=save_hash(NULL,0);return true;}
+    void *data=malloc(bytes);
+    bool ok=data && fread(data,1,bytes,f)==bytes;
+    if(ok)*signature^=save_hash(data,bytes);
+    free(data);return ok;
+}
+bool director_stage_matches(const char *stage,uint32_t value) {
+    static char known[32];static uint32_t signature,delta;
+    if(strcmp(known,stage)) {
+        known[0]=0;signature=delta=0;
+        char file[96];snprintf(file,sizeof file,"%.31s.evt",stage);
+        FILE *f=campaign_file(file);if(!f)return false;
+        ScriptHeader h;char extension[4];uint32_t frames;
+        EntityDef *def=NULL;Transform *transform=NULL;
+        bool ok=fread(&h,sizeof h,1,f)==1 && !memcmp(h.magic,"EVT1",4) && h.entities<2048 && h.events<16384 &&
+            h.clips<8192 && h.messages<32768 && h.strings<16384 && h.bytes<512*1024 &&
+            records(f,(void**)&def,sizeof(EntityDef),h.entities) && hash_records(f,sizeof(Event),h.events,&signature) &&
+            hash_records(f,sizeof(AnimationClip),h.clips,&signature) && hash_records(f,sizeof(Message),h.messages,&signature) &&
+            !fseek(f,4*(long)h.strings,SEEK_CUR) && hash_records(f,1,h.bytes,&signature);
+        if(ok && fread(extension,1,4,f)==4) {
+            ok=!memcmp(extension,"XFR1",4) && fread(&frames,4,1,f)==1 && frames<=65536 &&
+                records(f,(void**)&transform,sizeof(Transform),h.entities) && resolve_parents(def,transform,h.entities) &&
+                hash_records(f,sizeof(Track),h.clips,&signature) &&
+                hash_records(f,sizeof(Affine),frames,&signature);
+            if(ok && fread(extension,1,4,f)==4)ok=!memcmp(extension,"SCV1",4) && fread(&delta,4,1,f)==1;
+        }
+        fclose(f);
+        if(ok)signature^=save_hash(def,h.entities*sizeof *def);
+        if(ok && transform)signature^=save_hash(transform,h.entities*sizeof *transform);
+        free(def);free(transform);
+        if(!ok)return false;
+        snprintf(known,sizeof known,"%s",stage);
+    }
+    return value==signature || value==(signature^delta);
 }
 bool director_valid_state(void) {
     for(unsigned i=0;i<director.count;i++) {

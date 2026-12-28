@@ -28,6 +28,9 @@ void ui_run_status(int seconds,int saves);
 bool ui_init(uint16_t *framebuffer,bool enhanced);
 void ui_animation_card(const char *name,unsigned clip,unsigned total);
 bool ui_title(void);
+// Asks which version to play: 0 for PC, 1 for Xbox, -1 when leaving.
+int ui_version(int selected);
+void ui_importing_saves(void);
 UiChoice ui_menu(bool paused,bool can_save);
 typedef void (*UiPauseFrame)(float dt,void *context);
 UiChoice ui_pause_menu(bool can_save,UiPauseFrame redraw,void *context);

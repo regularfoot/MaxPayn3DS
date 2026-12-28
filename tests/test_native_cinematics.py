@@ -20,8 +20,8 @@ def verify(assets, jobs=4, chains=False, report=None):
     native = project / 'source/native'
     assets = assets.resolve()
     stages = sorted(p.stem for p in assets.glob('*.evt'))
-    if len(stages) != 69:
-        raise ValueError('Expected all 69 built campaign maps')
+    if len(stages) != (69 if 'p3_l7-3' in stages else 28):
+        raise ValueError('Expected all built campaign maps')
     rows = []
     with TemporaryDirectory() as scratch:
         probe = Path(scratch) / 'cinematics'

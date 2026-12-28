@@ -43,6 +43,9 @@ def texture(image, *, lightmap=False, max_size=128, full_color=False):
     if max_size not in (128,256,512,1024):
         raise ValueError('Native texture limit must be 128, 256, 512 or 1024')
     image = image.convert('RGBA')
+    if any(n & (n - 1) for n in image.size):
+        # Some pictures of the Windows version have other sizes, such as 32x23.
+        image = image.resize([1 << (n - 1).bit_length() for n in image.size], Image.Resampling.BICUBIC)
     original=image.copy()
     image.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
     if max(image.size)>128 and min(image.size)*128<8*max(image.size):

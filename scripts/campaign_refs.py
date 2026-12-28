@@ -9,6 +9,19 @@ SOUNDS = {'a_play3dsound','a_playsound','a_playfloating3dsound'}
 NATIVE_SOUNDS = {'menu/timeout','menu/slomo_heartbeat','projectiles/casehit_generic','level_items/pickup_ammo_full',
                  'characters/rat_idle','characters/rat_walk','characters/rat_run','characters/rat_death'}
 
+# The Windows campaign has 28 maps. The Xbox release split the same levels into 69.
+MAP_COUNTS = {'p3_l7-3': 69, 'part3_level7': 28}
+
+
+def check_maps(campaign):
+    """Return the converted map names after checking that the campaign is complete."""
+    maps = {f.stem for f in campaign.glob('*.mpc')}
+    count = next((n for last, n in MAP_COUNTS.items() if last in maps), None)
+    if len(maps) != count or not {'tutorial', 'startup_level', 'part0_level1', 'end_combat'} <= maps:
+        raise ValueError('Missing campaign, opening or bonus map')
+    return maps
+
+
 def commands(path):
     data=path.read_bytes()
     tag,entities,events,clips,count,nstrings,nbytes=struct.unpack_from('<4s6I',data)

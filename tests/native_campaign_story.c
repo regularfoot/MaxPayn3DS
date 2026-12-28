@@ -258,11 +258,12 @@ static bool test_startroom_ambush(void){
 // The host story harness does not link the renderer's portal traversal.
 // T2's exit at z=-7.96875 maps to T1 at z=3.53125 in p2_l3-1.mpc.
 static bool restaurant_door_frame(unsigned from,unsigned to,Point p,Point *mapped){
- if(from==14 && to==15 && fabsf(p.z-3.53125f)<=.5f && p.x>=0 && p.x<=3){
+ const unsigned t1=director.state[director_find("::t1::t1")].room,t2=director.state[director_find("::t2::t3")].room;
+ if(from==t1 && to==t2 && fabsf(p.z-3.53125f)<=.5f && p.x>=0 && p.x<=3){
   *mapped=(Point){p.x-7.5f,p.y,p.z-11.5f};
   return true;
  }
- if(from!=15 || to!=14 || fabsf(p.z+7.96875f)>.5f || p.x<-7.5f || p.x>-4.5f)return false;
+ if(from!=t2 || to!=t1 || fabsf(p.z+7.96875f)>.5f || p.x<-7.5f || p.x>-4.5f)return false;
  *mapped=(Point){p.x+7.5f,p.y,p.z+11.5f};
  return true;
 }
@@ -421,13 +422,20 @@ static bool test_fire_meshes(const char *stage){
  director_character_contacts();
  return director.state[rat].dead && !director.state[0].dead;
 }
+// The room in front of the manor door is called foyer in the Windows release.
+static unsigned manor_find(const char *name){
+ char full[64];snprintf(full,sizeof full,"::startroom::%s",name);
+ unsigned id=director_find(full);
+ if(id<director.count)return id;
+ snprintf(full,sizeof full,"::foyer::%s",name);return director_find(full);
+}
 static bool test_manor_door(void){
- unsigned joe=director_find("::startroom::joe"),runner=director_find("::bedroom1::e1");
+ unsigned joe=manor_find("joe"),runner=director_find("::bedroom1::e1");
  unsigned guard=director_find("::bedroom2::e3"),mark=director_find("::teleport::invisible");
- unsigned approach=director_find("::startroom::door04::change_state_trigger");
- unsigned handle=director_find("::startroom::door04::t4"),door=director_find("::startroom::door04::door");
+ unsigned approach=manor_find("door04::change_state_trigger");
+ unsigned handle=manor_find("door04::t4"),door=manor_find("door04::door");
  unsigned sensor=director_find("::bedroom2::detect_m79"),detector=director_find("::bedroom1::explosion_detector");
- unsigned entry=director_find("::startroom::toggle3"),exit=director_find("::bedroom1::toggle3");
+ unsigned entry=manor_find("toggle3"),exit=director_find("::bedroom1::toggle3");
  if(joe>=director.count || runner>=director.count || guard>=director.count || mark>=director.count ||
     approach>=director.count || handle>=director.count || door>=director.count || sensor>=director.count ||
     detector>=director.count || entry>=director.count || exit>=director.count)return false;
@@ -531,6 +539,8 @@ int main(int argc,char **argv){
   if(!strcmp(argv[2],"p3_l7-3"))expected_shots=roof_shots;
  }
  if(!director_open(argv[2],expected_shots?record_route_camera:record_tip,stderr))return 4;
+ // Sorting old saves by version relies on this without opening the stage.
+ if(!director_stage_matches(argv[2],director_signature()) || director_stage_matches(argv[2],director_signature()+1))return 5;
  if(argc==5 && !strcmp(argv[4],"--wounds")){
   bool ok=test_wounds();fclose(input);director_close();return ok?0:9;
  }
@@ -565,12 +575,16 @@ int main(int argc,char **argv){
   else if(!strcmp(argv[4],"--fire-meshes"))passed=test_fire_meshes(argv[2]);
   else if(!strcmp(argv[4],"--door-edges"))passed=test_restaurant_doors(false);
   else if(!strcmp(argv[4],"--door-front"))passed=test_same_room_doors(1);
-  else if(!strcmp(argv[4],"--door-back"))passed=!strcmp(argv[2],"p2_l3-1")?
+  else if(!strcmp(argv[4],"--door-back"))passed=!strcmp(argv[2],"p2_l3-1") || !strcmp(argv[2],"part2_level3")?
       test_restaurant_doors(true):test_same_room_doors(-1);
   else if(!strcmp(argv[4],"--manor-door"))passed=test_manor_door();
   else if(!strcmp(argv[4],"--service-shaft"))passed=test_service_shaft();
   else if(!strcmp(argv[4],"--crane-awareness"))passed=test_crane_awareness();
-  else {visit("::b::helper","death",1800);passed=director.reload;}
+  else {
+   // The Windows map opens with the scene of the previous Xbox map.
+   for(unsigned i=0;i<60 && !director.controls;i++)advance(60);
+   visit("::b::helper","death",1800);passed=director.reload;
+  }
   campaign_nav_close();campaign_bounds_close();free(agents);free(support);director_close();
   return passed?0:9;
  }
@@ -615,6 +629,7 @@ int main(int argc,char **argv){
   visit("::dirtyroom::gognitti_t1","t_activate",1900);
   visit("::hallway::door_dummy1::door::t2","t_activate",2100);
  }
+ if(!strcmp(argv[2],"part1_level4"))visit("::basketballcourt03::gognitti_activate_trigger","t_activate",4800);
  if(!strcmp(argv[2],"p1_l4-3"))visit("::startroom::gognitti_activate_trigger","t_activate",4800);
  if(!strcmp(argv[2],"p3_l3-2")){
   visit("::b::door_dummy10::trigger","t_activate",2100);
@@ -628,8 +643,11 @@ int main(int argc,char **argv){
   visit("::airlock::code_trigger","t_activate",900);
   visit("::airlock::detect_player2","t_activate",900);
  }
- if(!strcmp(argv[2],"p3_l7-3")){
-  const char *entrance[]={"::startroom::close_door_trigger","::startroom::ct1","::startroom::horne_shooting_trigger","::outside::kattosys::open_door_trigger"};
+ if(!strcmp(argv[2],"p3_l7-3") || !strcmp(argv[2],"part3_level7")){
+  // The room behind the first door is called ramp in the Windows release.
+  const bool windows=argv[2][1]=='a';
+  const char *entrance[]={windows?"::ramp::close_door_trigger":"::startroom::close_door_trigger",windows?"::ramp::ct1":"::startroom::ct1",
+   windows?"::ramp::horne_shooting_trigger":"::startroom::horne_shooting_trigger","::outside::kattosys::open_door_trigger"};
   for(unsigned j=0;j<4;j++)for(unsigned i=0;i<director.count;i++)if(!strcmp(director_text(director.def[i].name),entrance[j])){
    Step entry={.id=i};strcpy(entry.action,"t_activate");operate(&entry);advance(j==3?3600:120);
   }

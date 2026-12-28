@@ -11,7 +11,7 @@ from dade.maxpayne import ras
 import comic_audio
 import comic_panels
 from pack_native import write_screen
-from xbox_disc import archive_root, language
+from xbox_disc import archive_root, is_pc, language
 
 
 CONTROL_LABELS = {
@@ -27,6 +27,23 @@ CONTROL_LABELS = {
     'USE': 'A',
 }
 SHOOT_DODGE_HINTS = {'tip_15', 'tip_shootdodge', 'string_subway_tip_shootdodge'}
+
+
+# Keyboard and mouse names written out in the hints of the Windows version.
+KEYBOARD = (
+    (r'\bmousewheel or by pressing \d(?:-\d)?(?:\.\.\.)?', 'Y'),
+    (r'\bF9 again to Quickload\b', 'A again to load last saved game'),
+    (r'\bF(?:1|2|5|9)\b', 'START'),
+    (r'\bEsc\b', 'B'),
+    (r'\bkey(?= \()', 'button'),
+    (r'\bdirection key\b', 'direction'),
+)
+
+
+def replace_keyboard(text):
+    for pattern, label in KEYBOARD:
+        text = re.sub(pattern, label, text)
+    return text
 
 
 def format_controls(key, text):
@@ -68,8 +85,9 @@ def loading_screens(disc,source,out):
         entries={e.path.lower():e for e in ras.read_directory(data).entries}
         for level in json.loads((source/'levels.json').read_text()):
             name=Path(level['loadingscreen'].replace(chr(92),'/')).name.lower()
-            key='data/database/levels/autosave/'+name
-            write_screen(ras.member_bytes(data,entries[key]),dest/(level['id']+'.565'),comic=True,preserve_aspect=name=='p0l0.dds')
+            name=Path(name).stem
+            key='data/database/levels/autosave/'+name+'.dds'
+            write_screen(ras.member_bytes(data,entries[key]),dest/(level['id']+'.565'),comic=True,preserve_aspect=name=='p0l0')
 
 
 def apply_objective_translation(table, path):
@@ -84,8 +102,8 @@ def apply_objective_translation(table, path):
             raise ValueError(f'Invalid translation line {number}')
         target = table/(key+'.txt')
         if not target.is_file():
-            raise ValueError(f'Translation key is absent from the supplied disc: {key}')
-        target.write_text(text+'\n', encoding='utf-8')
+            raise ValueError(f'Translation key is absent from the supplied game files: {key}')
+        target.write_text(text+'\n', encoding='utf-8', newline='\n')
 
 
 def pack(disc,source,out):
@@ -120,7 +138,10 @@ def pack(disc,source,out):
         strings=ras.member_bytes(data,entry).decode('cp1251')
     for key,body in re.findall(r'^\[(\w+)\]\s*String\s*=\s*"([^"]*)"',strings,re.M|re.I):
         key = key.lower()
-        (table / (key + '.txt')).write_text(format_controls(key, body) + '\n', encoding='utf-8')
+        text = format_controls(key, body)
+        if is_pc(disc):
+            text = replace_keyboard(text)
+        (table / (key + '.txt')).write_text(text + '\n', encoding='utf-8', newline='\n')
     if path := os.getenv('MP_OBJECTIVE_TRANSLATION'):
         apply_objective_translation(table, path)
     from pack_campaign_text import pack as pack_text

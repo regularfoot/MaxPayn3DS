@@ -95,5 +95,5 @@ if __name__ == '__main__':
     parser.add_argument('disc', type=Path)
     parser.add_argument('output', type=Path)
     args = parser.parse_args()
-    print(f'Xbox {revision(args.disc)} disc',flush=True)
+    name=revision(args.disc);print('Windows version' if name=='PC' else f'Xbox {name} disc',flush=True)
     extract(archive_root(args.disc), args.output)

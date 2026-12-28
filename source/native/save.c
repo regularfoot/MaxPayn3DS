@@ -30,8 +30,12 @@ static uint32_t hash_update(uint32_t h,const void *data,size_t n) {
 uint32_t save_hash(const void *data,size_t n) {
     return hash_update(2166136261u,data,n);
 }
+const char *save_folder=SAVE_SHARED;
+static void path_in(char *buf,const char *folder,unsigned slot,unsigned bank) {
+    snprintf(buf,64,"%s/save%02u%c.dat",folder,slot,'a'+bank);
+}
 static void path(char *buf,unsigned slot,unsigned bank) {
-    snprintf(buf,64,"sdmc:/3ds/maxpayne/save%02u%c.dat",slot,'a'+bank);
+    path_in(buf,save_folder,slot,bank);
 }
 static bool valid_stage(const char *stage) {
     return stage && stage[0] && strspn(stage,"abcdefghijklmnopqrstuvwxyz0123456789_-")==strlen(stage);
@@ -70,6 +74,37 @@ static bool check_payload(const char *name,const SaveHeader *h,bool *intact) {
     fclose(f);
     *intact=ok && hash==h->crc;
     return ok;
+}
+static bool copy_file(const char *from,const char *to) {
+    char partial[64];snprintf(partial,sizeof partial,"%s/import.part",save_folder);
+    FILE *in=fopen(from,"rb"),*out=in?fopen(partial,"wb"):NULL;
+    char *buffer=malloc(32768);
+    bool ok=in && out && buffer;
+    for(size_t n;ok && (n=fread(buffer,1,32768,in))>0;)ok=fwrite(buffer,1,n,out)==n;
+    if(in){if(ferror(in))ok=false;fclose(in);}
+    if(out && fclose(out))ok=false;
+    free(buffer);
+    SaveHeader h;bool intact=false;
+    ok=ok && inspect(partial,&h) && check_payload(partial,&h,&intact) && intact;
+    // Renaming over an existing file fails on the SD card; what is there is damaged.
+    if(ok){remove(to);ok=!rename(partial,to);}
+    if(!ok)remove(partial);
+    return ok;
+}
+void save_import(bool (*belongs)(const SaveHeader *),void (*begin)(void)) {
+    char marker[64];snprintf(marker,sizeof marker,"%s/imported.dat",save_folder);
+    FILE *f=fopen(marker,"rb");
+    if(f){fclose(f);return;}
+    bool done=true,begun=false;
+    for(unsigned slot=0;slot<=SAVE_BONUS;slot++)for(unsigned bank=0;bank<2;bank++) {
+        char from[64],to[64];SaveHeader h,there;bool intact;
+        path_in(from,SAVE_SHARED,slot,bank);path(to,slot,bank);
+        if(!inspect(from,&h))continue;
+        if(!begun){begun=true;if(begin)begin();}
+        if(inspect(to,&there) || !belongs(&h))continue;
+        if(check_payload(from,&h,&intact) && intact && !copy_file(from,to))done=false;
+    }
+    if(done && (f=fopen(marker,"wb"))){fputc('1',f);fclose(f);}
 }
 static int loadable_bank(unsigned slot,SaveHeader *h) {
     int newest_bank=newest(slot,h);

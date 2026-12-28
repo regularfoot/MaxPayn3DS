@@ -7,6 +7,7 @@ from max_payne_sdk.max_type import parseType
 
 ROOMS = ('StartRoom', 'Alley2', 'Street', 'Subway', 'Alley', 'Dead_End')
 IDS = (8, 1, 6, 5, 4, 7)
+PC_IDS = (9, 2, 7, 6, 5, 8)  # the Windows tutorial has one more room
 EXITS = (('Exit0',), ('Exit1', 'Exit43'), ('Exit2', 'Exit5', 'Exit0', 'Exit1'),
          ('Exit4',), ('Exit3',), ('Exit0',))
 USES = (('Use_01','T_Van','lock'), ('Use_03','Use_04',None),
@@ -51,11 +52,11 @@ def house_markers(data, marker, index):
     return b''.join(struct.pack('<3f', *p) for p in points) + bytes(24) + exits + bytes(11*12)
 
 
-def markers(data,marker,index):
+def markers(data,marker,index,ids=IDS):
     prefix='::'+ROOMS[index]+'::'
     names=list(USES[index])+(['Tele_02','Tele_03'] if index==2 else [None,None])
     points=[marker(data,prefix+n)[0][9:] if n else (0,0,0) for n in names]
-    exits=packed_exits(data,prefix,EXITS[index],index,ROOMS,IDS,0)
+    exits=packed_exits(data,prefix,EXITS[index],index,ROOMS,ids,0)
     rifle = ('T_01','W03','W04','W05','P01','P02','P03')
     street = [marker(data,prefix+n)[0][9:] for n in rifle] if index==2 else [(0,0,0)]*len(rifle)
     # The first two street spawns are shared with the first fight. The remaining

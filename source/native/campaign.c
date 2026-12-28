@@ -1899,9 +1899,29 @@ typedef struct {
     Presentation presentation;CameraPath path;
     char prompt[3][160];
     bool exits[DIRECTOR_EXITS];
-    CampaignProp props[CAMPAIGN_PROPS];
+    CampaignProp props[CAMPAIGN_SAVED_PROPS];
     Projectile projectiles[PROJECTILE_LIMIT];
 } Checkpoint;
+// The layout has room for 256 props. Maps with more append the others at the very end,
+// so saves of every other map stay the same in both directions.
+enum { SAVED_PAUSE_BYTES=CAMPAIGN_SAVED_PROPS*sizeof(float), MORE_PROPS=CAMPAIGN_PROPS-CAMPAIGN_SAVED_PROPS };
+typedef struct {char tag[4];CampaignProp props[MORE_PROPS];float pause[MORE_PROPS];} SavedMoreProps;
+static size_t more_props_size(void){return campaign_prop_count()>CAMPAIGN_SAVED_PROPS?sizeof(SavedMoreProps):0;}
+static void store_more_props(void *data){
+    if(!more_props_size())return;
+    uint8_t *out=data;memcpy(out,"PRP2",4);
+    memcpy(out+offsetof(SavedMoreProps,props),campaign_props+CAMPAIGN_SAVED_PROPS,MORE_PROPS*sizeof(CampaignProp));
+    memcpy(out+offsetof(SavedMoreProps,pause),director.pause_remaining+CAMPAIGN_SAVED_PROPS,MORE_PROPS*sizeof(float));
+}
+static bool restore_more_props(const void *data){
+    if(!more_props_size())return true;
+    const uint8_t *in=data;if(memcmp(in,"PRP2",4))return false;
+    memcpy(campaign_props+CAMPAIGN_SAVED_PROPS,in+offsetof(SavedMoreProps,props),MORE_PROPS*sizeof(CampaignProp));
+    memcpy(director.pause_remaining+CAMPAIGN_SAVED_PROPS,in+offsetof(SavedMoreProps,pause),MORE_PROPS*sizeof(float));
+    for(unsigned i=CAMPAIGN_SAVED_PROPS;i<CAMPAIGN_PROPS;i++)
+        if(!isfinite(director.pause_remaining[i]) || director.pause_remaining[i]<0)return false;
+    return true;
+}
 typedef struct {Journal journal;bool ai_exits[DIRECTOR_EXITS];float speed_target,speed_remaining;} SaveJournal;
 static size_t checkpoint_size(void) {return sizeof(Checkpoint)+director.count*(sizeof(EntityState)+sizeof(Enemy));}
 static size_t arsenal_size(void){return npc_count*sizeof(*npc_stock);}
@@ -2012,7 +2032,7 @@ static bool snapshot(bool background,unsigned slot,const char *stage,const Playe
     unsigned version=(jump->airborne || pending_jump)?SAVE_AIR_MOTION:SAVE_TEXT_KEYS;
     for(unsigned i=1;i<director.count;i++)if(visuals[i].jump.airborne){version=SAVE_AIR_MOTION;break;}
     size_t actor_bytes=version==SAVE_AIR_MOTION?sizeof(ActorExtra):offsetof(ActorExtra,jump);
-    size_t size=checkpoint_size()+sizeof(SaveJournal)+sizeof particle_sources+1+sizeof director.pause_remaining+sizeof(GameRun)+director.count*actor_bytes+arsenal_size()+playback_size()+bank_ambient_size();Checkpoint *c=calloc(1,size);if(!c) return false;
+    size_t size=checkpoint_size()+sizeof(SaveJournal)+sizeof particle_sources+1+SAVED_PAUSE_BYTES+sizeof(GameRun)+director.count*actor_bytes+arsenal_size()+playback_size()+bank_ambient_size()+more_props_size();Checkpoint *c=calloc(1,size);if(!c) return false;
     c->version=version;c->count=director.count;c->player=*p;c->jump=*jump;c->animation=*a;c->inventory=inventory;
     c->cooldown=cooldown;c->speed=director.speed;c->controls=director.controls;c->widescreen=director.widescreen;
     c->presentation=presentation_snapshot();c->path=director.path;
@@ -2026,14 +2046,15 @@ static bool snapshot(bool background,unsigned slot,const char *stage,const Playe
     memcpy(extra->ai_exits,director.ai_exits,sizeof extra->ai_exits);
     extra->speed_target=director.speed_target;extra->speed_remaining=director.speed_remaining;
     memcpy(extra+1,particle_sources,sizeof particle_sources);uint8_t *tail=(uint8_t*)(extra+1)+sizeof particle_sources;
-    *tail=director.player_slow;memcpy(tail+1,director.pause_remaining,sizeof director.pause_remaining);
-    memcpy(tail+1+sizeof director.pause_remaining,&game_run,sizeof game_run);
-    uint8_t *saved_actors=tail+1+sizeof director.pause_remaining+sizeof game_run;
+    *tail=director.player_slow;memcpy(tail+1,director.pause_remaining,SAVED_PAUSE_BYTES);
+    memcpy(tail+1+SAVED_PAUSE_BYTES,&game_run,sizeof game_run);
+    uint8_t *saved_actors=tail+1+SAVED_PAUSE_BYTES+sizeof game_run;
     for(unsigned i=0;i<director.count;i++)memcpy(saved_actors+i*actor_bytes,visuals+i,actor_bytes);
     uint8_t *ammo=saved_actors+director.count*actor_bytes;
     memcpy(ammo,npc_stock,arsenal_size());
     store_playback(ammo+arsenal_size());
     bank_store_ambient(ammo+arsenal_size()+playback_size());
+    store_more_props((uint8_t*)c+size-more_props_size());
     SaveJob job={.slot=slot,.signature=director_signature(),.data=c,.size=size};
     snprintf(job.stage,sizeof job.stage,"%s",stage);
     snprintf(job.room,sizeof job.room,"%s",campaign_room_name());
@@ -2081,19 +2102,21 @@ static void restore_journal(const Journal *saved,unsigned version) {
     copy_text_key(journal_state.caption,size,localization_key_for_saved_text(saved->caption,size));
 }
 static bool restore_state(const SaveHeader *h,const Checkpoint *c,Player *p,Jump *j,Animation *a,float *cooldown) {
+    if(h->bytes<more_props_size())return false;
+    const size_t bytes=h->bytes-more_props_size();
     size_t actor_bytes=c->version>=SAVE_AIR_MOTION?sizeof(ActorExtra):offsetof(ActorExtra,jump);
     size_t fixed=checkpoint_size()+(c->version>=3?sizeof(SaveJournal):0)+(c->version>=4?sizeof particle_sources:0)+
-        (c->version>=5)+(c->version>=6?sizeof director.pause_remaining:0)+(c->version>=7?sizeof(GameRun)+director.count*actor_bytes:0)+
+        (c->version>=5)+(c->version>=6?SAVED_PAUSE_BYTES:0)+(c->version>=7?sizeof(GameRun)+director.count*actor_bytes:0)+
         (c->version>=8?arsenal_size():0);
     size_t playback=0;
     if(c->version>=11){
-        if(h->bytes<fixed+sizeof(SavedPlayback))return false;
+        if(bytes<fixed+sizeof(SavedPlayback))return false;
         SavedPlayback saved;memcpy(&saved,(const uint8_t*)c+fixed,sizeof saved);
         if(saved.reserved>CAST_SLOTS+1)return false;
         playback=playback_size_for(c->version,saved.reserved);fixed+=playback;
     }
     if(!director_signature_matches(h->signature) || c->version<2 || c->version>SAVE_AIR_MOTION || c->count!=director.count ||
-       (c->version>=8?h->bytes<fixed:h->bytes!=fixed) ||
+       (c->version>=8?bytes<fixed:bytes!=fixed) ||
        (c->version>=9 && (c->inventory.infinite_ammo>>GUNS)) || c->inventory.pills>8 || c->inventory.equipped< -1 || c->inventory.equipped>=GUNS || (!memchr(c->prompt[0],0,160) || !memchr(c->prompt[1],0,160) || !memchr(c->prompt[2],0,160)) ||
        (c->camera!=DIRECTOR_NONE && c->camera>=director.count) || !valid_animation(&c->animation) || !isfinite(c->speed) || !isfinite(c->cooldown) ||
        (c->inventory.zoom!=1 && c->inventory.zoom!=2 && c->inventory.zoom!=4)) return false;
@@ -2119,7 +2142,7 @@ static bool restore_state(const SaveHeader *h,const Checkpoint *c,Player *p,Jump
             for(int g=0;g<GUNS;g++)if(ammo->rounds[g]>guns[g].capacity)return false;
         }
         if(playback && !restore_playback(data+arsenal_size(),c->version))return false;
-        if(!bank_restore_ambient(data+arsenal_size()+playback,h->bytes-fixed))return false;
+        if(!bank_restore_ambient(data+arsenal_size()+playback,bytes-fixed))return false;
     }else{
         for(unsigned i=1;i<director.count;i++)if(director.def[i].flags&4){
             int gun=find_gun(director_text(st[i].weapon));equip_npc(i,gun);
@@ -2138,12 +2161,12 @@ static bool restore_state(const SaveHeader *h,const Checkpoint *c,Player *p,Jump
         if(c->version>=5){
             const uint8_t *tail=(const uint8_t*)(extra+1)+sizeof particle_sources;director.player_slow=*tail!=0;
             if(c->version>=6){
-                memcpy(director.pause_remaining,tail+1,sizeof director.pause_remaining);
+                memcpy(director.pause_remaining,tail+1,SAVED_PAUSE_BYTES);
                 if(c->version>=7){
-                    GameRun restored;memcpy(&restored,tail+1+sizeof director.pause_remaining,sizeof restored);
+                    GameRun restored;memcpy(&restored,tail+1+SAVED_PAUSE_BYTES,sizeof restored);
                     if(!game_run_valid(&restored))return false;
                     game_run=restored;
-                    const uint8_t *saved=tail+1+sizeof director.pause_remaining+sizeof game_run;
+                    const uint8_t *saved=tail+1+SAVED_PAUSE_BYTES+sizeof game_run;
                     for(unsigned i=0;i<director.count;i++){
                         ActorExtra *v=visuals+i;*v=(ActorExtra){0};
                         memcpy(v,saved+i*actor_bytes,actor_bytes);
@@ -2157,13 +2180,14 @@ static bool restore_state(const SaveHeader *h,const Checkpoint *c,Player *p,Jump
                         for(unsigned k=0;k<v->patrol_count;k++)if(v->patrol[k]>=director.count)return false;
                     }
                 }
-                for(unsigned i=0;i<CAMPAIGN_PROPS;i++)if(!isfinite(director.pause_remaining[i]) || director.pause_remaining[i]<0)return false;
+                for(unsigned i=0;i<CAMPAIGN_SAVED_PROPS;i++)if(!isfinite(director.pause_remaining[i]) || director.pause_remaining[i]<0)return false;
             }
         }
         restore_journal(&extra->journal,c->version);memcpy(director.ai_exits,extra->ai_exits,sizeof director.ai_exits);
         director.speed_target=extra->speed_target;director.speed_remaining=extra->speed_remaining;
     }
     memcpy(director.exits,c->exits,sizeof c->exits);memcpy(campaign_props,c->props,sizeof c->props);
+    if(!restore_more_props((const uint8_t*)c+bytes))return false;
     director.speed=c->speed;director.controls=c->controls;director.camera=c->camera;director.widescreen=c->widescreen;
     if(c->path.path!=DIRECTOR_NONE && (camera_path_duration(c->path.path)<=0 || c->path.owner>=director.count))return false;
     presentation_restore(c->presentation,c->widescreen);director.path=c->path;
@@ -2199,6 +2223,8 @@ static bool restore_state(const SaveHeader *h,const Checkpoint *c,Player *p,Jump
 static void restart_frame_clock(APT_HookType event,void *context){
     if(event==APTHOOK_ONRESTORE || event==APTHOOK_ONWAKEUP)*(bool*)context=true;
 }
+// The last map of the Xbox campaign and of the Windows campaign.
+static bool final_level(const char *stage){return !strcmp(stage,"p3_l7-3") || !strcmp(stage,"part3_level7");}
 static bool run_map(const char *stage,UiChoice *next,char following[64],const SaveHeader *header,const Checkpoint *saved) {
     memset(flashes,0,sizeof flashes);
     u64 load_begin=svcGetSystemTick();
@@ -2346,15 +2372,15 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
             if(director.next_level) snprintf(following,64,"%s",director_text(director.next_level));
             if(director.finished) {
                 following[0]=0;
-                if(!strcmp(stage,"p3_l7-3") && game_run.mode==DEAD_ON_ARRIVAL && !save_completion())ui_notice(MP_TEXT("Не удалось записать прохождение на SD","Could not save progress to SD"));
+                if(final_level(stage) && game_run.mode==DEAD_ON_ARRIVAL && !save_completion())ui_notice(MP_TEXT("Не удалось записать прохождение на SD","Could not save progress to SD"));
                 if(C3D_FrameBegin(0)) C3D_FrameEnd(0);
                 bank_clear();movie_play("credits.mpv");
-                if(!strcmp(stage,"p3_l7-3") && game_run.mode==NEW_YORK_MINUTE){
+                if(final_level(stage) && game_run.mode==NEW_YORK_MINUTE){
                     unsigned best,seconds=(unsigned)ceilf(game_run.elapsed);
                     if(!save_race_time(seconds,&best))ui_notice(MP_TEXT("Не удалось записать рекорд","Could not save the record"));
                     ui_race_finish(seconds,best);
                 }
-                if(!strcmp(stage,"p3_l7-3") && game_run.mode==DEAD_ON_ARRIVAL)snprintf(following,64,"end_combat");
+                if(final_level(stage) && game_run.mode==DEAD_ON_ARRIVAL)snprintf(following,64,"end_combat");
             }
             break;
         }

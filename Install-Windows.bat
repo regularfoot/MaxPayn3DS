@@ -7,7 +7,7 @@ if not exist "scripts\install_game.py" (
   pause
   exit /b 1
 )
-echo MaxPayn3DS - prepare your own Xbox copy
+echo MaxPayn3DS - prepare your own copy of the game
 echo First run downloads tools. No administrator password is needed.
 if not exist ".installer\tools" mkdir ".installer\tools"
 if not exist ".installer\tools\uv.exe" (
@@ -28,7 +28,7 @@ pause
 exit /b 0
 :failed
 echo.
-echo Installation stopped. Your game image was not changed.
+echo Installation stopped. Your game was not changed.
 echo Check the error above and .installer\install.log if it exists.
 pause
 exit /b 1

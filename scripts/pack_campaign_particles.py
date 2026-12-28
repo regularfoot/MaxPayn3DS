@@ -10,10 +10,9 @@ import struct
 from pathlib import Path
 from PIL import Image
 from dade.maxpayne import ras
-from max_payne_sdk.max_type import parseType
 from native_texture import texture, _tile, RGBA4
-from rps_layers import layout_key, parse_layers, selected_frames, sprite_names
-from xbox_disc import archive_root
+from rps_layers import layout_key, parse_layers, read_values, selected_frames, sprite_names
+from xbox_disc import archive_root, is_pc
 
 CELL = 16
 PER_PAGE = 64
@@ -33,12 +32,10 @@ def sample(curve,t,channel=0):
     return curve[i][channel]*(1-f)+curve[min(i+1,len(curve)-1)][channel]*f
 
 def police_curve(raw):
-    stream=io.BytesIO(raw)
-    recent=[]
-    while stream.tell()<len(raw):
-        recent=(recent+[parseType(stream)])[-4:]
-        if recent==[113,3,3,256]:
-            return bytes(max(0,min(255,round(parseType(stream)))) for _ in range(3*256))
+    values,_=read_values(raw)
+    for i in range(len(values)):
+        if values[i:i+4]==[113,3,3,256]:
+            return bytes(max(0,min(255,round(v))) for v in values[i+4:i+4+3*256])
     raise ValueError('Missing police light RGB curve')
 
 def integrated_rate(layer, t):
@@ -81,10 +78,11 @@ def pack(disc, output):
             key=default[1].strip().replace('\\','/').lower()
             path=base+key
             prefix=base+'combined_images/_'+path[:-4].replace('/','_')
-            if path not in entries or prefix+'1.dds' not in entries:continue
+            if path not in entries or not (is_pc(disc) or prefix+'1.dds' in entries):continue
             cap,period,components=parse_layers(read(path));sheets={}
             names = sprite_names(components)
-            coordinates = dict(zip(names, layouts[layout_key(key, names)], strict=True))
+            embedded = read_values(read(path))[1]
+            coordinates = {} if embedded else dict(zip(names, layouts[layout_key(key, names)], strict=True))
             groups.append(struct.pack('<4Hf',len(layers),len(components),cap,0,period))
             for number,layer in enumerate(components):
                 tracks.append(tint_track(layer))
@@ -92,13 +90,17 @@ def pack(disc, output):
                 for sequence in layer.sequences:
                     frames=[]
                     for image,mask,w,h in sequence:
-                        page,x,y,flip=coordinates[image]
-                        if page not in sheets:
-                            sheets[page]=Image.open(io.BytesIO(read(prefix+str(page+1)+'.dds'))).convert('RGBA')
-                        source=sheets[page]
-                        if (x+1)*w>source.width or (y+1)*h>source.height:raise ValueError(image)
-                        cell=source.crop((x*w,y*h,(x+1)*w,(y+1)*h))
-                        if flip:cell=cell.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+                        if embedded:
+                            cell=Image.open(io.BytesIO(embedded[image])).convert('RGBA')
+                            if mask:cell.putalpha(Image.open(io.BytesIO(embedded[mask])).convert('L'))
+                        else:
+                            page,x,y,flip=coordinates[image]
+                            if page not in sheets:
+                                sheets[page]=Image.open(io.BytesIO(read(prefix+str(page+1)+'.dds'))).convert('RGBA')
+                            source=sheets[page]
+                            if (x+1)*w>source.width or (y+1)*h>source.height:raise ValueError(image)
+                            cell=source.crop((x*w,y*h,(x+1)*w,(y+1)*h))
+                            if flip:cell=cell.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
                         if layer.additive:cell.putalpha(255)
                         # Neutral sprites can be shared across every tint and
                         # age. Keep 32px sources on New, with a 16px mip on Old.

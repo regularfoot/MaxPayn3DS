@@ -1,4 +1,4 @@
-"""Reject generated movement assets and verify palettes against the local Xbox disc."""
+"""Reject generated movement assets and verify palettes against the supplied game files."""
 import argparse
 import hashlib
 import json
@@ -19,8 +19,8 @@ from xbox_disc import archive_root
 
 
 def verify(disc,folder):
-    if (folder/'transitions.bin').read_bytes()!=encode_timing(disc,folder):raise ValueError('Changed Xbox transition timing or phase-pair rules')
-    print('All Xbox action transition times and 176 phase/time pairs verified',flush=True)
+    if (folder/'transitions.bin').read_bytes()!=encode_timing(disc,folder):raise ValueError('Changed original transition timing or phase-pair rules')
+    print('All original action transition times and 176 phase/time pairs verified',flush=True)
     for name in ('strafe.anim','strides.bin'):
         if (folder/name).exists():raise ValueError('Retired generated animation asset: '+name)
     manifest=json.loads((folder/'animations.source.json').read_text())
@@ -56,7 +56,7 @@ def verify(disc,folder):
                 while isinstance(entry,str) and entry not in seen:
                     seen.add(entry);entry=table.get(entry)
                 wanted=name_ids.get(entry[0],0) if isinstance(entry,tuple) else 0
-                if actual!=wanted:raise ValueError('Changed Xbox action binding: '+action)
+                if actual!=wanted:raise ValueError('Changed original action binding: '+action)
         def tracks(name):
             raw=ras.member_bytes(archive,entries[base+name.lower()+'.kf2'])
             file=Path(scratch)/'clip.kf2';file.write_bytes(raw)
@@ -65,13 +65,13 @@ def verify(disc,folder):
         wide,_=tracks('widepose');bones=list(wide);bind=worlds(wide,0)
         anchors=(folder/'hit_bones.bind').read_bytes()
         if anchors[:4]==b'AHB2' and anchors!=effect_bindings(bones):
-            raise ValueError('Effect joint differs from the Xbox skeleton')
+            raise ValueError('Effect joint differs from the original skeleton')
         weapons={Path(p).stem:ras.member_bytes(archive,entry).decode('latin1') for p,entry in entries.items()
                  if p.startswith('data/database/weapons/') and p.count('/')==3 and p.endswith('.txt')}
         wanted=encode_body_sets(text('skeletons/default_skeleton.txt'),bones,weapons)
         if (folder/'bone_sets.bind').read_bytes()!=wanted:
-            raise ValueError('Changed Xbox body bone sets or weapon pose flags')
-        print('Xbox one/two-handed bone sets and independent weapon pose flags verified',flush=True)
+            raise ValueError('Changed original body bone sets or weapon pose flags')
+        print('Original one/two-handed bone sets and independent weapon pose flags verified',flush=True)
         inverse={b:np.linalg.inv(bind[b]) for b in bones};grip=bind['gun']@inverse['hand-r']
         rest=np.asarray([bind[b] for b in bones]+[np.eye(4)],dtype='<f4')[:,:,:3].transpose(0,2,1).copy()
         if (folder/'bones.rest').read_bytes()!=struct.pack('<4sI',b'RST1',len(rest))+rest.tobytes():raise ValueError('Changed bind axes')
@@ -127,7 +127,7 @@ def verify(disc,folder):
                 if not np.allclose(actual,expected_pose,rtol=0,atol=.00003):raise ValueError(f'Generated resident pose: {name} {frame}')
                 offset+=bone_count*48
         if offset!=len(moves):raise ValueError('Extra resident animation data')
-    print(f'Xbox-only animation gate: {count} source clips, {samples} sampled key frames, {keys} track keys, max palette error {worst:.8g}',flush=True)
+    print(f'Original animations verified: {count} source clips, {samples} sampled key frames, {keys} track keys, max palette error {worst:.8g}',flush=True)
     return dict(clips=count,frames=samples,track_keys=keys,maximum_error=worst)
 
 if __name__=='__main__':

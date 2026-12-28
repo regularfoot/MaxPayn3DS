@@ -162,6 +162,25 @@ class BuilderTests(unittest.TestCase):
                 self.assertEqual(list(output.glob('*.cia')), [output/'MaxPayn3DS-Mini.cia'])
                 self.assertEqual((output/'MaxPayn3DS-Mini.cia').read_bytes(), selected.read_bytes())
 
+    def test_each_version_has_its_folder(self):
+        from unittest.mock import patch
+        from campaign_romfs import Rom
+        with TemporaryDirectory() as scratch, patch('install_game.validate_assets'):
+            root = Path(scratch); native = root/'native'; output = root/'sd'
+            native.mkdir(); (native/'language.txt').write_text('en')
+            stale = output/'campaign/old.mpc'; stale.parent.mkdir(parents=True); stale.write_bytes(b'')
+            for version, first in (('pc', 'part1_level1.mpc'), ('xbox', 'p1_l1-1.mpc')):
+                campaign = root/first; (campaign/'cast').mkdir(parents=True); (campaign/'sounds').mkdir()
+                (campaign/first).write_bytes(b'map'); (campaign/'cast/a.actor').write_bytes(b'actor')
+                (campaign/'sounds/raw.wav').write_bytes(b'source'); (campaign/'b.partial').write_bytes(b'')
+                package_prepared(ROOT, native, campaign, output, 'en')
+                names = {f.relative_to(output/version).as_posix() for f in (output/version).rglob('*') if f.is_file()}
+                self.assertEqual(names, {'basic.dat', 'campaign/'+first, 'campaign/cast/a.actor'})
+                with (output/version/'basic.dat').open('rb') as f: self.assertEqual(set(Rom(f).index), {'language.txt'})
+                self.assertEqual((output/'maxpayne.3dsx').read_bytes(), (ROOT/'installer/code/en/engine.bin').read_bytes())
+            # The second version leaves the first one in place, and nothing else is there.
+            self.assertEqual({p.name for p in output.iterdir()}, {'pc', 'xbox', 'maxpayne.3dsx', 'maxpayne.smdh', 'MaxPayn3DS-Mini.cia'})
+
     def test_hbl_language_and_version_match_embedded_icon(self):
         version = (ROOT/'VERSION').read_text().strip()
         for locale in ('en', 'ru'):

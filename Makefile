@@ -60,12 +60,17 @@ build/host/test-native-gyro: tests/native_gyro_probe.c source/native/gyro.c sour
 	@mkdir -p build/host
 	$(CC_HOST) $(HOST_FLAGS) -Itests/ui_host -Isource/native tests/native_gyro_probe.c -lm -o $@
 
+build/host/test-captions: tests/test_captions.c source/native/localization.c
+	@mkdir -p build/host
+	$(CC_HOST) $(HOST_FLAGS) -Isource/native $^ -o $@
+
 build/host/test-save-recovery: tests/test_save_recovery.c source/native/save.c source/native/save.h
 	@mkdir -p build/host
 	$(CC_HOST) $(HOST_FLAGS) $< -o $@
 
-test: build/host/test-native-presentation build/host/test-particle-share build/host/test-world-depth build/host/test-campaign-bounds build/host/test-native-gyro build/host/test-native-scene build/host/test-campaign-ballistics build/host/test-npc-ai build/host/test-native-nav build/host/test-native-voice build/host/test-pose-frame-cache build/host/test-save-recovery build/host/test-visual-tracks
+test: build/host/test-captions build/host/test-native-presentation build/host/test-particle-share build/host/test-world-depth build/host/test-campaign-bounds build/host/test-native-gyro build/host/test-native-scene build/host/test-campaign-ballistics build/host/test-npc-ai build/host/test-native-nav build/host/test-native-voice build/host/test-pose-frame-cache build/host/test-save-recovery build/host/test-visual-tracks
 	./build/host/test-visual-tracks
+	./build/host/test-captions
 	./build/host/test-save-recovery
 	./build/host/test-native-presentation
 	./build/host/test-campaign-bounds
@@ -78,6 +83,7 @@ test: build/host/test-native-presentation build/host/test-particle-share build/h
 	./build/host/test-native-nav
 	./build/host/test-native-voice
 	./build/host/test-pose-frame-cache
+	python3 tests/test_campaign_text.py
 	python3 tests/test_voice_bank.py
 	python3 tests/test_comic_audio.py
 	$(ASSET_PYTHON) tests/test_comic_panels.py

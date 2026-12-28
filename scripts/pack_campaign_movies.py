@@ -71,4 +71,4 @@ if __name__=='__main__':
             pack(source,destination)
         else:
             destination.unlink(missing_ok=True)
-            print(f'Movie absent from disc: {name}.bik')
+            print(f'Movie not in this version: {name}.bik')
