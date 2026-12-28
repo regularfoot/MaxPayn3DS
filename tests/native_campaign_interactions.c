@@ -114,6 +114,43 @@ static bool verify_window_activation(const char *stage){
         director.camera==director_find("::blood02::camera1");
 }
 
+static unsigned reach(unsigned id,float back,float turn){
+    Point at=director.state[id].position;
+    Player p={.position={at.x,at.y-.9f,at.z-back},.yaw=turn};
+    director_player(&p,director.state[id].room,false);
+    return director.use_target;
+}
+// The button belongs to what Max faces, and a note comes before the drawers
+// and the unarmed switches around it.
+static bool verify_use_target(const char *stage){
+    if(!strcmp(stage,"part0_level1")){
+        // Beside a drawer, but the ringing telephone has a page to tell.
+        director_start();director.controls=true;
+        unsigned phone=director_find("::entrance03::note_01_trigger"),drawer=director_find("::entrance03::new mesh 62::action button trigger 00");
+        if(phone>=director.count || drawer>=director.count)return false;
+        director.state[drawer].position=director.state[phone].position;director.state[drawer].position.z-=.3f;
+        if(reach(phone,.9f,0)!=phone)return false;
+        Player p={.position=director.state[phone].position};p.position.y-=.9f;p.position.z-=.9f;
+        return director_player(&p,director.state[phone].room,true) && director.novel && reach(phone,.9f,0)==drawer;
+    }
+    bool crate=!strcmp(stage,"p2_l2a-3") || !strcmp(stage,"part2_level2"),darts=!strcmp(stage,"p1_l2-1") || !strcmp(stage,"part1_level2");
+    if(!crate && !darts)return true;
+    director_start();director.controls=true;
+    if(darts){
+        unsigned radio=director_find("::kitchen::t_radio"),drawer=director_find("::kitchen::t_drawer01");
+        if(radio>=director.count || drawer>=director.count || director.state[drawer].enabled)return false;
+        if(reach(radio,1,0)!=radio || !director.can_use || !director.story_use || reach(radio,1,3.14159f)!=DIRECTOR_NONE || director.can_use)return false;
+        Player p={.position=director.state[radio].position};p.position.y-=.9f;p.position.z-=1;
+        if(!director_player(&p,director.state[radio].room,true) || !director.novel || director.note_count!=1)return false;
+        return director.state[drawer].enabled && reach(radio,1,0)==drawer && director.can_use && !director.story_use; // Only now the drawer rattles.
+    }
+    unsigned note=director_find("::containers01::trigger01"),lid=director_find("::containers01::trigger04"),top=director_find("::containers01::top");
+    if(note>=director.count || lid>=director.count || top>=director.count || reach(lid,.6f,0)!=note)return false;
+    Player p={.position=director.state[lid].position};p.position.y-=.9f;p.position.z-=.6f;
+    unsigned at=director.state[lid].room;
+    if(!director_player(&p,at,true) || !director.novel || !director.state[lid].enabled || director.use_target!=note)return false;
+    return director_player(&p,at,true) && director.use_target==lid && director.state[top].clip!=DIRECTOR_NONE;
+}
 static bool verify_bridge_water_triggers(const char *stage){
     if(strcmp(stage,"p2_l2a-3"))return true;
     director_start();director.controls=true;
@@ -198,6 +235,7 @@ int main(int argc,char **argv){
     if(!verify_particle_bindings())return 7;
     if(!verify_window_activation(argv[1]))return 8;
     if(!verify_bridge_water_triggers(argv[1]))return 9;
+    if(!verify_use_target(argv[1])){fprintf(stderr,"Wrong use target in %s\n",argv[1]);return 11;}
     bool hit_test=!strcmp(argv[1],"p3_l3-3") || !strcmp(argv[1],"p3_l5b-1") ||
                   !strcmp(argv[1],"p3_l2b-3") || !strcmp(argv[1],"part0_level1");
     if(hit_test && !verify_prop_hits(argv[1])){
@@ -205,7 +243,8 @@ int main(int argc,char **argv){
     }
     // The scene probes intentionally dispatch authored events.
     // Reset the director before the independent event-table traversal.
-    if(hit_test || !strcmp(argv[1],"p1_l3b-4") || !strcmp(argv[1],"p2_l2a-3")){
+    if(hit_test || !strcmp(argv[1],"p1_l3b-4") || !strcmp(argv[1],"p2_l2a-3") || !strcmp(argv[1],"part2_level2") ||
+       !strcmp(argv[1],"p1_l2-1") || !strcmp(argv[1],"part1_level2")){
         director_close();if(!director_open(argv[1],NULL,stderr))return 1;
     }
     EntityState *initial=malloc(director.count*sizeof *initial);

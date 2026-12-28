@@ -130,7 +130,7 @@ static bool test_lockers(void){
   if(doors[i]>=director.count || !director.state[doors[i]].enabled)return false;
  }
  room=director.state[doors[1]].room;
- Player p={0};director_pose(doors[1],&p.position,NULL,NULL);p.position.y-=.9f;p.position.z-=.18f;
+ Player p={0};director_pose(doors[1],&p.position,NULL,NULL);p.position.y-=.9f;p.position.z-=.6f; // As close as his body gets, facing the doors.
  director.controls=true;
  if(director_player(&p,room,false) || !director.can_use || !director_player(&p,room,true))return false;
  for(unsigned i=0;i<4;i++)if(director.state[doors[i]].enabled!=(i!=1))return false;

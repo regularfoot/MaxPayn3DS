@@ -712,7 +712,7 @@ static void render_frame(const Player *p,const Animation *anim,const Camera *cam
     draw_timing.skin=svcGetSystemTick()-section;section=svcGetSystemTick();
     async_log_watch("effects");
     if(!mission){prepare_shadows(visible,camera);glow_prepare(camera);campaign_prepare_weapon_effects(visible,count);particles_prepare(camera);}
-    effects_prepare(fx,camera,zoom,!mission && director.controls && director.can_use);
+    effects_prepare(fx,camera,zoom,!mission && director.controls && director.can_use && director.story_use);
     draw_timing.effects=svcGetSystemTick()-section;section=svcGetSystemTick();
     async_log_watch("draw-commands");
     C3D_FVec eye=FVec3_New(camera->eye.x,camera->eye.y,camera->eye.z);

@@ -2719,6 +2719,9 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
             }
             player_listener(campaign_room_id(),&p);
             used_object=director_player_move(&p,campaign_room_id(),down&KEY_A,touch.panel);
+            if(log_file && (down&KEY_A))fprintf(log_file,"USE room=%u at=%.2f,%.2f,%.2f yaw=%.2f target=%s done=%u novel=%u notes=%u\n",
+                campaign_room_id(),p.position.x,p.position.y,p.position.z,p.yaw,
+                director.use_target<director.count?director_text(director.def[director.use_target].name):"none",used_object,director.novel,director.note_count);
             if(landed && player->room==campaign_room_id() && player->position.x==p.position.x &&
                player->position.y==p.position.y && player->position.z==p.position.z){
                 // A scripted contact volume can remove its own collision as Max
