@@ -8,17 +8,20 @@ typedef struct {
 } GameTuning;
 typedef struct {
     uint32_t mode,saves,deaths;
-    int32_t tier;
+    int32_t tier;  // steps from the default, -TIER_STEPS..TIER_STEPS
     float remaining,elapsed,chapter_time;
-    char chapter[48];
+    char chapter[40];
+    float health_sum,health_time;  // these were unused zeroes in older saves
 } GameRun;
+enum { TIER_STEPS=3 };
 extern GameRun game_run;
 extern enum GameMode selected_mode;
 const GameTuning *game_tuning(void);
 float game_gravity(void);
 bool game_rules_enter(const char *stage);
 bool game_run_valid(const GameRun *run);
-void game_rules_finish(float health_fraction);
+void game_rules_watch(float health_fraction,float seconds);
+void game_rules_finish(const char *next_stage,float health_fraction);
 unsigned game_save_limit(void);
 float game_pill_fraction(void);
 unsigned game_kill_bonus(void);

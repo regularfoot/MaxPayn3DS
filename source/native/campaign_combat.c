@@ -236,6 +236,36 @@ static void harm(unsigned owner,unsigned actor,float damage) {
         rewards.timed+=c?c->timed:1;rewards.slow+=c?c->slow:.1f;rewards.health+=c?c->health:0;
     }
 }
+static float chance(void){return rand()/(float)RAND_MAX;}
+static unsigned pick(unsigned n){return (unsigned)(chance()*n)%n;}
+// The projectile files name one of three causes; an explosion that is neither
+// fire nor a melee swing has its own.
+static unsigned death_kind(const char *name,bool blasted){
+    static const char *const heavy[]={"shotgun","jackhammer","deserteagle","bullet_m79","baseballbat"};
+    if(blasted){
+        if(!strcmp(name,"grenade") || !strcmp(name,"bullet_m79") || !strcmp(name,"damage_mine"))return DEATH_EXPLOSION;
+        return strncmp(name,"bullet_",7)?DEATH_BURNING+pick(2):DEATH_RANDOM+pick(4);
+    }
+    for(unsigned i=0;i<sizeof heavy/sizeof *heavy;i++)if(strstr(name,heavy[i]))return DEATH_SHOTGUN+pick(2);
+    if(strstr(name,"molotov") || (!strncmp(name,"damage_",7) && strcmp(name,"damage_mine")))return DEATH_BURNING+pick(2);
+    return DEATH_RANDOM+pick(4);
+}
+// Thrown bodies turn to face the shot, then travel backwards. Max keeps his heading.
+static void fall_from(unsigned actor,unsigned room,Point direction,const char *name,bool blasted){
+    EntityState *e=director.state+actor;
+    if(actor && !(director.def[actor].flags&4))return;
+    unsigned kind=death_kind(name,blasted);
+    director_set_death(e,kind);
+    if(!actor || !((kind>=DEATH_SHOTGUN && kind<DEATH_BURNING) || kind==DEATH_EXPLOSION))return;
+    if(room!=e->room){
+        const CampaignExit *exit;
+        unsigned slot=0;
+        while((exit=campaign_room_exit(room,slot)) && exit->room!=e->room)slot++;
+        if(!exit)return;
+        direction=campaign_transform(exit,direction,true);
+    }
+    if(hypotf(direction.x,direction.z)>.001f)e->yaw=atan2f(-direction.x,-direction.z);
+}
 KillRewards combat_take_rewards(void){KillRewards result=rewards;rewards=(KillRewards){0};return result;}
 static void direct_hit(unsigned owner,int actor,unsigned room,const Hit *hit,Point direction,float damage,bool body_parts,int type,Effects *effects) {
     if(actor<0) return;
@@ -246,7 +276,9 @@ static void direct_hit(unsigned owner,int actor,unsigned room,const Hit *hit,Poi
         damage*=height>(crouched?.92f:1.55f)?5:height<(crouched?.43f:.72f)?.5f:1;
     }
     float before=director.state[actor].hp;
+    bool alive=!director.state[actor].dead;
     harm(owner,actor,damage);
+    if(alive && director.state[actor].dead && type>=0)fall_from(actor,room,direction,types[type].name,false);
     if(actor && director.state[actor].hp<before){
         particles_blood(actor,room,along(point,hit->normal,.045f),hit->normal);
         if(type>=0){
@@ -441,6 +473,12 @@ bool combat_footstep(const char *name,unsigned owner,unsigned room,Point feet,Ef
     }
     return false;
 }
+/* The games push a round off its line by a random share of its spread, along a
+   random direction in space, so most rounds stay close to the middle. */
+static float spread_radius(float accuracy,float share,float depth){
+    depth=2*depth-1;
+    return accuracy/2500.f*share*sqrtf(fmaxf(0,1-depth*depth));
+}
 void combat_hitscan(unsigned owner,unsigned room,const Camera *camera,Point shoulder,Point muzzle,
                     unsigned pellets,float damage,float range,const char *round,Effects *effects) {
     int type=round?projectile_id(round):-1;
@@ -450,12 +488,11 @@ void combat_hitscan(unsigned owner,unsigned room,const Camera *camera,Point shou
     bool incoming=owner && director.controls && (director.state[owner].aim==0 ||
                   director.state[owner].aim>=director.count);
     bool travelling=(slow_rounds || incoming) && type>=0 && range>=5 && types[type].speed>0;
-    float spread=v && !travelling?v->accuracy/2500.f:0;
+    float spread=v && !travelling?v->accuracy:0;
     for(unsigned i=0;i<pellets;i++) {
         Camera aim=*camera;
         if(spread>0){
-            float angle=6.2831853f*(rand()/(float)RAND_MAX);
-            float radius=spread*sqrtf(rand()/(float)RAND_MAX);
+            float angle=6.2831853f*chance(),share=chance(),radius=spread_radius(spread,share,chance());
             aim.forward=along(along(aim.forward,aim.right,radius*cosf(angle)),aim.up,radius*sinf(angle));
             aim.forward=along((Point){0},aim.forward,1.f/length(aim.forward));
         }
@@ -522,7 +559,7 @@ bool combat_eject_case(Projectile *p,const char *name,int side,float yaw){
     float sn=sinf(yaw),cs=cosf(yaw);
     Point right={cs,0,-sn},up={0,1,0},front={sn,0,cs};
     Point d=along(along(along((Point){0},front,v->direction.z),right,side*v->direction.x),up,v->direction.y);
-    float angle=6.2831853f*case_random(),radius=v->accuracy/2500.f*sqrtf(case_random());
+    float angle=6.2831853f*case_random(),share=case_random(),radius=spread_radius(v->accuracy,share,case_random());
     float speed=types[id].speed*(1+v->scatter*(2*case_random()-1));
     p->velocity=along((Point){0},spread_direction(d,right,up,angle,radius),speed);
     p->type=id;p->active=true;p->resting=false;
@@ -567,7 +604,7 @@ static bool launch_projectile(const char *name,unsigned owner,unsigned room,Poin
             Point right,up;emission_axes(forward,&right,&up);
             Point d=axes?along(along(along((Point){0},axes[0],v->direction.x),axes[1],v->direction.y),axes[2],v->direction.z):
                 along(along(along((Point){0},forward,v->direction.z),right,v->direction.x),up,v->direction.y);
-            float angle=6.2831853f*rand()/(float)RAND_MAX,r=v->accuracy/2500.f*sqrtf(rand()/(float)RAND_MAX);
+            float angle=6.2831853f*chance(),share=chance(),r=spread_radius(v->accuracy,share,chance());
             forward=spread_direction(d,right,up,angle,r);
         }
 
@@ -685,6 +722,18 @@ static void blast(const Projectile *p,const Burst *b) {
         if(distance>b->outer)continue;
         float fraction=fminf(1,fmaxf(0,(distance-b->inner)/fmaxf(.001f,b->outer-b->inner)));
         harm(p->owner,i,b->near_damage+(b->far_damage-b->near_damage)*fraction);
+        if(e->dead){
+            Point away=along(pos,p->position,-1);
+            if(e->room!=p->room){
+                away=(Point){0};
+                for(unsigned slot=0;;slot++){
+                    const CampaignExit *exit=campaign_room_exit(p->room,slot);
+                    if(!exit)break;
+                    if(exit->room==e->room){away=along(pos,campaign_transform(exit,p->position,false),-1);break;}
+                }
+            }
+            fall_from(i,e->room,away,types[p->type].name,true);
+        }
         if(!i && e->dead)director_log_player_death(p->owner,types[p->type].name);
     }
 }

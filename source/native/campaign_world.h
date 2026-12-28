@@ -25,6 +25,9 @@ unsigned campaign_upgrade_graphics(void);
 void campaign_close(void);
 bool campaign_enter(unsigned room);
 unsigned campaign_start(Player *player);
+// Pushes a dying body along the floor. Shortens the step at obstacles, returns
+// its length, and sets the jump airborne when the floor ends.
+float campaign_slide_body(unsigned room,Player *body,Jump *jump,Point *step);
 const char *campaign_room_name(void);
 unsigned campaign_room_id(void);
 bool campaign_body_contact(unsigned prop);
@@ -50,6 +53,7 @@ uint32_t campaign_light(unsigned room,Point position);
 Point campaign_from_neighbour(unsigned slot,Point position);
 bool campaign_placement(unsigned room,unsigned portal,Player *body);
 unsigned campaign_body_view(unsigned view,Point feet,bool crouched);
+unsigned campaign_lying_view(unsigned view,Point feet,Point head);
 void campaign_stencil(unsigned portal);
 #ifdef __3DS__
 void draw_aperture(int uniform,const C3D_Mtx *view,unsigned first,unsigned count,bool crosses_near);

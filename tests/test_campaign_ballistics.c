@@ -3,6 +3,7 @@
 #include "../source/native/campaign_combat.h"
 #include "../source/native/campaign_world.h"
 #include "../source/native/director.h"
+#include "../source/native/death_motion.h"
 #include "../source/native/particle_layer.h"
 #include "../source/native/depth_bias.h"
 #include <assert.h>
@@ -258,7 +259,84 @@ static void retail_pickup(const char *type,const char *air_mesh,const char *item
     assert(!strcmp(combat_mesh(p,&pickup),item) && pickup && combat_drop_grant(p,true));
     wall_x=0;ground=false;
 }
+static Point laid(const CorpseTilt *t,Point p){
+    float m[3][4];corpse_tilt_rows(t,m);
+    return (Point){m[0][0]*p.x+m[0][1]*p.y+m[0][2]*p.z+m[0][3],m[1][0]*p.x+m[1][1]*p.y+m[1][2]*p.z+m[1][3],
+                   m[2][0]*p.x+m[2][1]*p.y+m[2][2]*p.z+m[2][3]};
+}
+static void bodies_on_stairs(void){
+    for(unsigned turn=0;turn<16;turn++)for(unsigned way=0;way<4;way++){
+        // A body in any direction on real steps: 20 cm high, 30 cm deep.
+        float x=sinf(turn*.392699f),z=cosf(turn*.392699f),sx=way*.4f;
+        Point ground[18],flat[18];unsigned n=0;
+        for(unsigned i=0;i<6;i++)for(unsigned k=0;k<3;k++){
+            float along=-.4f+i*.32f,side=(k-1.f)*.22f;
+            Point p={x*along+z*side,0,z*along-x*side};flat[n]=p;
+            p.y=.2f*floorf((p.x+sx)/.3f);ground[n++]=p;
+        }
+        Point neck={x*.9f,.12f,z*.9f};
+        CorpseTilt t=corpse_tilt(neck,ground,n);assert(t.on);
+        float deepest=0,gap=1;
+        for(unsigned i=0;i<n;i++){
+            float across=(ground[i].x-t.x)*t.way_x+(ground[i].z-t.z)*t.way_z,floor=t.lift+across*tanf(t.angle);
+            deepest=fmaxf(deepest,ground[i].y-floor);gap=fminf(gap,floor-ground[i].y);
+        }
+        assert(deepest<.01f && gap<.01f && t.angle>.3f && t.angle<.75f); // rests on an edge, follows the 34 degrees
+        Point a=laid(&t,flat[0]),b=laid(&t,flat[17]);
+        assert(fabsf(hypotf(hypotf(a.x-b.x,a.z-b.z),a.y-b.y)-hypotf(flat[0].x-flat[17].x,flat[0].z-flat[17].z))<.001f); // turned, not stretched
+        assert(!corpse_tilt(neck,flat,n).on && !corpse_tilt((Point){0,1.45f,.05f},ground,n).on && !corpse_tilt(neck,ground,3).on);
+    }
+}
+static void death_curves(void){
+    // Any frame rate adds up to the same distance, away from the way the body faces.
+    for(unsigned hz=20;hz<=60;hz+=20){
+        Point at={0};float thrown=0;
+        for(unsigned i=0;i<hz*3;i++){
+            Point s=death_travel("death_shotgun_a",2.54f,3.64f,1.5707963f,(float)i/hz,(float)(i+1)/hz);
+            at.x+=s.x;at.z+=s.z;
+            if(i<hz)thrown=at.x;
+        }
+        assert(fabsf(at.x+3.64f)<.001f && fabsf(at.z)<.001f && thrown<-2.5f);
+    }
+    // A sideways fall goes to the body's own left; a quarter turn makes that forwards.
+    Point left=death_travel("death_headshot",2,1.43f,0,0,2);
+    assert(fabsf(left.x+1.43f)<.001f && fabsf(left.z)<.001f);
+    left=death_travel("death_headshot",2,1.43f,1.5707963f,0,2);
+    assert(fabsf(left.x)<.001f && fabsf(left.z-1.43f)<.001f);
+    Point still=death_travel("death_minimum",2,0,0,0,1);
+    assert(!still.x && !still.z);
+    still=death_travel("death_shotgun_a",2.54f,3.64f,0,2.54f,3);
+    assert(!still.x && !still.z);
+}
+// Needs the projectile names of the game itself.
+static void death_causes(void){
+    const struct {const char *round;unsigned first,count;bool turns;} shot[]={
+        {"bullet_beretta",DEATH_RANDOM,4,false},{"bullet_pumpshotgun",DEATH_SHOTGUN,2,true},
+        {"bullet_deserteagle",DEATH_SHOTGUN,2,true},{"bullet_mp5",DEATH_RANDOM,4,false}};
+    Camera camera={.eye={0,1.3f,0},.forward={0,0,1},.right={1,0,0},.up={0,1,0}};
+    Point muzzle={0,1.3f,.3f};Effects fx={0};
+    wall_x=0;director.exits[0]=director.ai_exits[0]=true;
+    for(unsigned i=0;i<sizeof shot/sizeof *shot;i++)for(unsigned n=0;n<8;n++){
+        states[1]=(EntityState){.enabled=true,.room=1,.hp=1,.position={3,0,0},.yaw=9};
+        // Weapons spread, so single rounds may miss.
+        for(unsigned tries=0;tries<200 && !states[1].dead;tries++)
+            combat_hitscan(0,0,&camera,camera.eye,muzzle,1,50,100,shot[i].round,&fx);
+        unsigned kind=director_death(states+1);
+        assert(states[1].dead && kind>=shot[i].first && kind<shot[i].first+shot[i].count);
+        // The shot enters the turned room along +x, so the body faces -x.
+        assert(shot[i].turns?fabsf(sinf(states[1].yaw)+1)<.01f:states[1].yaw==9);
+    }
+    // A grenade on the right-hand side: the body turns to it before flying off.
+    states[1]=(EntityState){.enabled=true,.hp=1,.position={0,0,3},.yaw=9};
+    assert(open_fixture());ground=blast_passable=true;
+    assert(combat_launch("grenade",0,0,(Point){1.5f,1,3},(Point){0,0,1}));
+    campaign_projectiles[0].velocity=(Point){0};
+    for(unsigned i=0;i<300 && !states[1].dead;i++)combat_tick(1.f/60,&fx);
+    assert(director_death(states+1)==DEATH_EXPLOSION && sinf(states[1].yaw)>.5f);
+    ground=blast_passable=false;
+}
 int main(int argc,char **argv){
+    death_curves();bodies_on_stairs();
     // Retail heavy impact fragments use gravity 2 and an initial upward drift
     // of 3.5. They must turn downward within their visible lifetime; smoke's
     // negative gravity remains buoyant. Previously gravity was 9.81x too weak.
@@ -483,7 +561,15 @@ int main(int argc,char **argv){
             combat_hitscan(0,0,&camera,camera.eye,muzzle,1,5,100,"bullet_beretta",&fx);
         scene_age(&fx,30);
         assert(fx.marks[SURFACE_MARKS].life>0 && fx.marks[SURFACE_MARKS].decal && fx.marks[0].life==0);
-        ground=false;
+        // A Beretta strays up to 4 cm per metre, but most rounds stay near the middle.
+        ground=false;assert(open_fixture());wall_x=10;
+        unsigned close=0,rounds=4000;
+        for(unsigned i=0;i<rounds;i++){
+            combat_hitscan(0,0,&camera,camera.eye,muzzle,1,5,100,"bullet_beretta",&fx);
+            float stray=hypotf(surface_at.y-camera.eye.y,surface_at.z-camera.eye.z)/(wall_x-camera.eye.x);
+            assert(stray<=.044f);close+=stray<.02f;
+        }
+        assert(close>rounds*.58f && close<rounds*.70f);
         assert(open_fixture());wall_x=0;
         combat_launch("grenade",0,0,muzzle,camera.forward);
         assert(!explosions);
@@ -689,6 +775,8 @@ int main(int argc,char **argv){
             for(unsigned frame=0;frame*dt<.65f;frame++)combat_tick(dt,&fx);
             assert(!grenade->active);
         }
+        assert(open_fixture());ground=false;combat_set_health_scales(1,1);
+        death_causes();
     }
     combat_close();free_combatants();puts("Rotated doorway, obstruction, enemy sight and projectile checks passed.");
 }

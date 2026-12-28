@@ -1617,6 +1617,34 @@ unsigned campaign_body_view(unsigned view,Point feet,bool crouched){
     }
     return view;
 }
+// A lying body reaches up to two metres from its feet. Once any part of it is
+// in an opening, the outline of that opening would cut off the rest.
+unsigned campaign_lying_view(unsigned view,Point feet,Point head){
+    float x=head.x-feet.x,z=head.z-feet.z,length=hypotf(x,z);
+    if(length<.3f)return view;
+    x/=length;z/=length;
+    // From the toes to the top of the head, with the arms at both sides.
+    Point body[8*3];
+    for(unsigned i=0;i<8;i++)for(unsigned k=0;k<3;k++){
+        float along=-.15f+(length+.45f)*i/7,side=(k-1.f)*.35f;
+        body[3*i+k]=(Point){feet.x+x*along-z*side,feet.y+(head.y-feet.y)*along/length+.1f,feet.z+z*along+x*side};
+    }
+    while(view && view<world.view_count){
+        const PortalView *v=world.views+view;
+        unsigned parent=v->tag<16?0:v->first+1;
+        const Aperture *a=world.rooms[world.views[parent].room].openings+(parent?v->second:v->first);
+        Point n=a->exit.normal,o=a->verts[0];bool out=false;
+        for(unsigned i=0;i<24;i++){
+            C3D_FVec p=Mtx_MultiplyFVecH(&a->inverse,FVec3_New(body[i].x,body[i].y,body[i].z));
+            body[i]=(Point){p.x,p.y,p.z};
+            float d=(p.x-o.x)*n.x+(p.y-o.y)*n.y+(p.z-o.z)*n.z;
+            out|=fabsf(d)<=.25f && portal_contains(a->verts,a->indices,a->count,n,(Point){p.x-d*n.x,p.y-d*n.y,p.z-d*n.z});
+        }
+        if(!out)break;
+        view=parent;
+    }
+    return view;
+}
 void campaign_stencil(unsigned portal) {
     unsigned tag=portal<world.view_count?world.views[portal].tag:0;
     C3D_StencilTest(tag!=0,GPU_EQUAL,tag,tag<16?15:255,0);
@@ -1889,6 +1917,30 @@ bool campaign_support_trace(unsigned room,Point from,float length,Hit *hit,int *
 }
 bool campaign_ray_wall(unsigned room,Point start,Point dir,float limit,Hit *hit,int *prop){
     return ray_geometry(room,start,dir,limit,SCENE_BODY,hit,prop);
+}
+float campaign_slide_body(unsigned room,Player *body,Jump *jump,Point *step){
+    // A lying body reaches well past its feet. Stop it before a wall instead
+    // of pushing the upper half through. It may come closer to low furniture.
+    const float height[]={.35f,1.f},reach[]={.5f,1.2f};
+    float distance=hypotf(step->x,step->z);
+    if(distance<.00001f)return 0;
+    Point way={step->x/distance,0,step->z/distance};
+    for(unsigned i=0;i<2;i++){
+        Point from=body->position;from.y+=height[i];
+        Hit hit;int prop;
+        if(campaign_ray_wall(room,from,way,reach[i]+distance,&hit,&prop))distance=fminf(distance,hit.distance-reach[i]);
+        if(distance<=0)return 0;
+    }
+    *step=(Point){way.x*distance,0,way.z*distance};
+    if(room==world.current)scene_move_npc_grounded(body,jump,step->x,step->z);
+    else{
+        body->position.x+=step->x;body->position.z+=step->z;
+        Point from=body->position;from.y+=.3f;
+        Hit floor;int prop;
+        if(campaign_support_trace(room,from,.3f+SCENE_STEP_DOWN,&floor,&prop))body->position.y=floor.point.y;
+        else *jump=(Jump){.airborne=true};
+    }
+    return distance;
 }
 // Portals can remain enabled while an animated door still fills the opening.
 // Probe a short segment on each side in that room's own coordinate system.

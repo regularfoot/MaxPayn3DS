@@ -1,6 +1,7 @@
 #include "campaign_world.h"
 #include "campaign_bounds.h"
 #include "director.h"
+#include "death_motion.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -365,6 +366,58 @@ static void boarding(unsigned hz){
     director_close();campaign_close();
 }
 
+// A shotgun throws an enemy 3.6 m unless a wall or furniture stops the body.
+static void thrown_body(const char *stage,unsigned room,Point at,unsigned hz){
+    open_stage(stage,room);
+    float farthest=0;
+    for(unsigned turn=0;turn<16;turn++){
+        float yaw=turn*.3926991f,moved=0;
+        Player body={.position=at};Jump jump={0};
+        for(unsigned i=0;i<3*hz && !jump.airborne;i++){
+            Point step=death_travel("death_shotgun_a",2.54f,3.64f,yaw,(float)i/hz,(float)(i+1)/hz);
+            Point before=body.position;
+            campaign_slide_body(room,&body,&jump,&step);
+            assert(isfinite(body.position.x+body.position.y+body.position.z));
+            // Never through a wall: the way just travelled stays open.
+            float d=hypotf(body.position.x-before.x,body.position.z-before.z);
+            if(d>.0001f){
+                Point from=before,way={(body.position.x-before.x)/d,0,(body.position.z-before.z)/d};from.y+=1;
+                Hit wall;int prop;
+                assert(!campaign_ray_wall(room,from,way,d,&wall,&prop));
+            }
+        }
+        moved=hypotf(body.position.x-at.x,body.position.z-at.z);
+        assert(moved<3.65f);
+        farthest=fmaxf(farthest,moved);
+    }
+    assert(farthest>3.6f);
+    director_close();campaign_close();
+}
+// A body that reaches through a doorway is drawn past the edge of the opening.
+static void body_in_doorway(const char *stage){
+    open_stage(stage,1);
+    unsigned across=0;
+    for(unsigned id=1;id<director.count;id++){
+        unsigned room=director.state[id].room;
+        if(!(director.def[id].flags&4) || !campaign_enter(room))continue;
+        for(int x=-6;x<=6;x++)for(int z=-6;z<=6;z++)for(unsigned turn=0;turn<8;turn++){
+            const Point e=director.state[id].position;Hit floor,wall;int prop;CampaignExit exit;
+            if(!campaign_enter(room) || !campaign_support_trace(room,(Point){e.x+x*.5f,e.y+1.2f,e.z+z*.5f},3,&floor,&prop))continue;
+            Point feet=floor.point,way={sinf(turn*.785398f),0,cosf(turn*.785398f)},from={feet.x,feet.y+.16f,feet.z};
+            Point head={feet.x+1.45f*way.x,feet.y+.12f,feet.z+1.45f*way.z};float limit=1.45f;
+            if(campaign_ray_wall(room,from,way,limit,&wall,&prop) || !campaign_ray_exit(room,from,way,&limit,NULL,&exit) ||
+               exit.room==room || !campaign_enter(exit.room))continue;
+            bool whole=false;
+            for(unsigned view=campaign_first_view(room);view!=255;view=campaign_next_view(view)){
+                assert(campaign_lying_view(view,feet,feet)==view); // standing
+                whole|=!campaign_lying_view(view,feet,head);
+            }
+            assert(whole);across++;
+        }
+    }
+    assert(across>50);
+    director_close();campaign_close();
+}
 static void crane_pit(unsigned hz){
     open_stage("p2_l2b-1",2);
     const unsigned detector=prop_of("::cr::kill_trigger");
@@ -421,6 +474,8 @@ int main(void){
     bridge(20);bridge(30);bridge(60);
     boarding(20);boarding(30);boarding(60);
     crane_pit(20);crane_pit(30);crane_pit(60);
+    thrown_body("p1_l1-1",4,(Point){12.15f,-1.5f,-.1f},20);thrown_body("p1_l1-1",4,(Point){12.15f,-1.5f,-.1f},60);
+    body_in_doorway("p1_l1-1");body_in_doorway("p1_l3-3");
     puts("Window contacts, drawbridge crossings, crane boarding and passive support passed.");
     return 0;
 }

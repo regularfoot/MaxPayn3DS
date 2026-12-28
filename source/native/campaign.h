@@ -9,6 +9,9 @@ ActorLight room_model_light(unsigned room,const Player *body,bool campaign,bool 
 ActorLight campaign_model_light(unsigned slot);
 float campaign_flash_source(Point *src,Point *dir);
 Point campaign_actor_feet(unsigned slot);
+unsigned campaign_actor_view(unsigned slot,unsigned view,bool crouched);
+// Turns the model of a dead body onto the stairs or the slope it lies on.
+void campaign_lay_down(unsigned slot,C3D_Mtx *model);
 bool campaign_actor_grounded_room(unsigned slot);
 uint32_t campaign_actor_light(unsigned slot);
 void campaign_draw_items(int uniform,const C3D_Mtx *combined);

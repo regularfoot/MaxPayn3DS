@@ -2,6 +2,7 @@
 #include "game_rules.h"
 #include "save.h"
 #include <assert.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -113,6 +114,38 @@ static void verify_latest_checkpoint(void) {
     assert(save_latest(0)==3 && save_latest(SAVE_TRAINING)==SAVE_TRAINING);
 }
 
+static void verify_difficulty_steps(void) {
+    game_run=(GameRun){.mode=HARD_BOILED};
+    assert(game_rules_enter("p1_l1-2"));
+    float middle=game_tuning()->enemy_health,middle_aim=game_tuning()->aim_radius;
+    game_run.tier=3;float hardest=game_tuning()->enemy_health,hardest_aim=game_tuning()->aim_radius;
+    game_run.tier=-3;float easiest=game_tuning()->enemy_health;
+    game_run.tier=0;
+    assert(easiest<middle && middle<hardest);
+    // The next map of the same chapter must not count as a finished chapter.
+    game_run.chapter_time=100;game_rules_finish("p1_l1-1",1);assert(game_run.tier==0);
+    // One step at a time, however well the chapter went.
+    for(int i=1;i<=5;i++){
+        game_rules_finish("p1_l1b-1",1);
+        int step=i<3?i:3;
+        assert(game_run.tier==step && game_run_valid(&game_run));
+        assert(fabsf(game_tuning()->enemy_health-(middle+(hardest-middle)*step/3))<.0001f);
+        assert(fabsf(game_tuning()->aim_radius-(middle_aim+(hardest_aim-middle_aim)*step/3))<.0001f);
+    }
+    // Middling play changes nothing; one bad mark is not enough, two are.
+    game_run.tier=0;game_run.deaths=5;game_run.chapter_time=1000;
+    game_rules_finish("p1_l1b-1",1);assert(game_run.tier==0);
+    game_run.deaths=9;game_rules_finish("p1_l1b-1",1);assert(game_run.tier==0);
+    game_run.chapter_time=1700;
+    for(int i=1;i<=5;i++){game_rules_finish("p1_l1b-1",1);assert(game_run.tier==-(i<3?i:3));}
+    assert(fabsf(game_tuning()->enemy_health-easiest)<.0001f);
+    // Health is the average over the chapter, not what is left at its end.
+    game_run.tier=0;game_run.deaths=5;game_rules_watch(.5f,30);game_rules_watch(.7f,30);
+    game_rules_finish("p1_l1b-1",1);assert(game_run.tier==-1);
+    assert(game_rules_enter("p1_l1b-1") && game_run.health_time==0 && game_run.deaths==0);
+    game_run.tier=4;assert(!game_run_valid(&game_run));
+}
+
 int main(void) {
     game_run.mode = DEAD_ON_ARRIVAL;
     assert(game_rules_enter("p1_l1-1"));
@@ -129,6 +162,7 @@ int main(void) {
     assert(game_run.saves == 0 && game_run.remaining == 60 && game_run.elapsed == 89);
     game_run.mode = NEW_YORK_MINUTE;
     assert(game_kill_bonus() == 8);
+    verify_difficulty_steps();
 
     assert(save_unlocked_modes() == 1);
     assert(save_unlock_mode(HARD_BOILED));

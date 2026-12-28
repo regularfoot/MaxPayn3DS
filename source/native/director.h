@@ -14,6 +14,17 @@ typedef struct {
     uint8_t idle,pose_variant;bool wounded,force_wounded;
     bool enabled,inside,reverse,paused,invulnerable,dead,hostile,activated,infinite_ammo,loot_collected,pass_projectiles,immortal;
 } EntityState;
+/* How a character died. A dead body has no scripted pose clock, so the number
+   is kept in pose_seconds and saved with it. Older saves have zero there. */
+enum { DEATH_PLAIN,DEATH_RANDOM,DEATH_SHOTGUN=DEATH_RANDOM+4,DEATH_BURNING=DEATH_SHOTGUN+2,
+       DEATH_EXPLOSION=DEATH_BURNING+2,DEATH_FALLING,DEATH_KINDS };
+static inline unsigned director_death(const EntityState *e){
+    return e->dead && !e->custom_pose && e->pose_seconds>0 && e->pose_seconds<DEATH_KINDS?(unsigned)e->pose_seconds:DEATH_PLAIN;
+}
+static inline void director_set_death(EntityState *e,unsigned kind){
+    // A script can have posed the body already.
+    if(e->dead && !e->custom_pose)e->pose_seconds=kind;
+}
 typedef struct {uint16_t path,key,owner;bool parented;float time;} CameraPath;
 typedef struct {char skin[64];float top,bottom,radius,health,slow;uint8_t autoaim,timed,reserved[2];} Combatant;
 _Static_assert(sizeof(Combatant)==88,"combatant bank layout");
