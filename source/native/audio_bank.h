@@ -12,6 +12,7 @@ void bank_music_level(float level);
 void bank_tick(void);
 void bank_preload(const char *group,const char *name);
 void bank_music(const char *name);
+void bank_interlude(const char *name,float level);
 void bank_sound(unsigned owner,const char *group,const char *name);
 void bank_impact_sound(unsigned owner,unsigned room,Point point,const char *key,const char *material);
 void bank_scene_sound(unsigned owner,const char *group,const char *name,Point source,bool follow,bool force_spatial);

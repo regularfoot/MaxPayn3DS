@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -22,6 +23,14 @@ def verify(assets, jobs=4, chains=False, report=None):
     stages = sorted(p.stem for p in assets.glob('*.evt'))
     if len(stages) != 69:
         raise ValueError('Expected all 69 built campaign maps')
+    pages = Path(os.environ.get('MP_PAGES', assets/'pages'))
+    cues = dict(re.findall(r'\{"(\w+)",(\d+)\}', (native/'comic_cues.h').read_text()))
+    if set(cues) != {p.stem.removesuffix('cine') for p in pages.glob('*cine.565')}:
+        raise ValueError('Pages that lead into a cutscene do not match comic_cues.h')
+    for name, ms in cues.items():
+        spoken = (pages/f'{name}.pcm').stat().st_size/2/22050*1000
+        if int(ms) > spoken or not (pages/f'{name}cine.pan').exists():
+            raise ValueError(f'Bad cutscene page {name}')
     rows = []
     with TemporaryDirectory() as scratch:
         probe = Path(scratch) / 'cinematics'

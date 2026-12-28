@@ -393,7 +393,10 @@ static bool read_notes(void) {
     const char *names[DIRECTOR_NOTES];
     for(unsigned i=0;i<director.note_count;i++) names[i]=director_text(director.notes[i]);
     if(C3D_FrameBegin(0)) C3D_FrameEnd(0);
+    // The world stands still behind the pages, and so do its voices.
+    bank_pause(true);
     bool ok=comic_campaign(names,director.note_count,log_file);
+    bank_pause(false);
     director.novel=false;director.note_count=0;hud_dirty=true;return ok;
 }
 static bool enter(unsigned id) {
@@ -2396,7 +2399,7 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
             pending_reload=-1;
             async_log_watch(NULL);
             ui_weapon_close();gyro_set_active(false);
-            finish_autosave();bank_pause(true);
+            finish_autosave();bank_pause(true);bank_interlude("max_payne",1);
             bool can_save=!player->dead && (!game_save_limit() || game_run.saves<game_save_limit());
             CampaignPause pause={.player=&p,.animation=&anim,.effects=&fx,.entry=camera,.zoom=rendered_zoom};
             // Keep a frozen dive in frame when the torso is below standing height.
@@ -2410,7 +2413,7 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
                 for(unsigned i=0;i<3;i++)localization_read(journal_state.items[i],items[i],sizeof items[i]);
                 localization_read(journal_state.caption,message,sizeof message);ui_journal(task,items,message);choice=UI_RESUME;
             }
-            bank_pause(false);
+            bank_interlude(NULL,1);bank_pause(false);
             if(choice==UI_SAVE) {
                 if(game_save_limit())game_run.saves++;
                 if(!store_state(ui_save_slot,stage,&p,&jump,&anim,cooldown)){

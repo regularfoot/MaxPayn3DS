@@ -4,6 +4,7 @@
 #include "../source/native/lighting.h"
 #include "../source/native/weapon_timing.h"
 #include "../source/native/comic_panels.h"
+#include "../source/native/comic_cues.h"
 #include <assert.h>
 
 static bool read_tracks(ParticleTracks *t,const unsigned char *data,size_t bytes){
@@ -122,6 +123,9 @@ static void reload_input(void){
 }
 
 static void comic(void){
+    // "One way or the other, I was going to find out" belongs to the cutscene.
+    assert(comic_cue_ms("p1l1b_002")==11800);
+    assert(!comic_cue_ms("p1l1b_001") && !comic_cue_ms("p1l1b_002cine") && !comic_cue_ms(""));
     static uint16_t screen[PAGE_WIDTH*PAGE_HEIGHT];
     static const uint16_t data[]={
         0x4e47,0x3150,2, 1,0,255,

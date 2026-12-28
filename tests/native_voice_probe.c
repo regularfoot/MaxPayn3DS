@@ -61,9 +61,44 @@ static void verify_spatial_stops(void){
     bank_clear();ready=false;
 }
 
+static void verify_interludes(void){
+    static Record music[3]={
+        {.key="music/graphic_novel",.bytes=1<<20,.flags=1,.gain=1},
+        {.key="music/house",.bytes=1<<20,.flags=1,.gain=1},
+        {.key="music/max_payne",.bytes=1<<20,.flags=1,.gain=1}
+    };
+    static int16_t samples[SAMPLES*BUFFERS];
+    records=music;record_count=3;ready=true;
+    voices[0]=(Voice){.clip=music+1,.offset=4096,.samples=samples};
+    bank_interlude("graphic_novel",.5f);
+    assert(voices[0].clip==music && !voices[0].offset && music_level==.5f);
+    voices[0].offset=8192;
+    bank_interlude(NULL,1);assert(voices[0].clip==music+1 && voices[0].offset==4096);
+    bank_interlude(NULL,1);assert(voices[0].clip==music+1);
+    // The menu has its own place, and so does the level each time.
+    voices[0].offset=6000;
+    bank_pause(true);bank_interlude("max_payne",1);
+    assert(voices[0].clip==music+2 && !voices[0].offset);
+    voices[0].offset=2048;
+    bank_interlude(NULL,1);bank_pause(false);
+    assert(voices[0].clip==music+1 && voices[0].offset==6000);
+    // Silence stays silence, and an unknown piece changes nothing.
+    bank_interlude("missing",1);assert(voices[0].clip==music+1 && !interlude);
+    bank_music("none");assert(!voices[0].clip);
+    bank_interlude("graphic_novel",.5f);assert(voices[0].clip==music && voices[0].offset==8192);
+    bank_interlude(NULL,1);assert(!voices[0].clip);
+    bank_interlude("max_payne",1);assert(voices[0].offset==2048);
+    // A level that plays the same piece keeps its own place too.
+    bank_interlude(NULL,1);voices[0].clip=music+2;voices[0].offset=512;
+    bank_interlude("max_payne",1);bank_interlude(NULL,1);
+    assert(voices[0].clip==music+2 && voices[0].offset==512);
+    silence(0);voices[0].samples=NULL;records=NULL;record_count=0;ready=false;music_level=1;
+}
+
 int main(void){
     verify_resident_loop();
     verify_spatial_stops();
+    verify_interludes();
     static Record clips[]={
         {.key="dialog/line",.at=100,.bytes=32,.gain=1,.flags=VOICE_EN},
         {.key="dialog/line",.at=200,.bytes=32,.gain=1,.flags=VOICE_RU},

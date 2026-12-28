@@ -308,6 +308,30 @@ void bank_music(const char *name) {
     if(r)play(0,r,(Emitter){0},0,1,0,0);
     else if(!name[0] || !strcmp(name,"none"))silence(0);
 }
+// The menu and the graphic novels have music of their own. What the level was
+// playing, or was just told to play, goes on from the same place afterwards,
+// and each of the two pieces carries on where it stopped last time.
+static bool interlude;
+void bank_interlude(const char *name,float level){
+    static const Record *kept,*piece[2];
+    static uint32_t kept_at,left_at[2];
+    static unsigned which;
+    if(!ready)return;
+    if(interlude){
+        interlude=false;
+        left_at[which]=voices[0].clip==piece[which]?voices[0].offset:0;
+        if(kept)play(0,kept,(Emitter){0},0,1,kept_at,0);
+        else silence(0);
+    }
+    if(!name)return;
+    char key[80];if(snprintf(key,sizeof key,"music/%s",name)>=(int)sizeof key)return;
+    const Record *r=find_clip(key);if(!r)return;
+    kept=voices[0].clip;kept_at=kept?voices[0].offset:0;
+    which=piece[0]!=r && (piece[1]==r || piece[0]);
+    if(piece[which]!=r){piece[which]=r;left_at[which]=0;}
+    interlude=true;music_level=level;
+    play(0,r,(Emitter){0},0,1,left_at[which],0);
+}
 static unsigned effect_slot(float strength,bool immediate){
     unsigned quiet=0,oldest=1;
     for(unsigned i=1;i<VOICE_COUNT;i++){
@@ -435,6 +459,7 @@ void bank_time_scale(float scale) {
     if(ready)for(unsigned i=1;i<VOICE_COUNT;i++)if(voices[i].clip)ndspChnSetRate(FIRST_CHANNEL+i,22050*scale);
 }
 void bank_tick(void) {
+    if(ready && paused && interlude && voices[0].clip){mix(0,0,1);fill(0);}
     if(!ready || paused)return;
     double now=sound_time();
     for(unsigned i=0;i<VOICE_COUNT;i++)if(voices[i].clip && !voices[i].token){mix(i,0,1);fill(i);}
