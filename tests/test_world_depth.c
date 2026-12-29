@@ -56,6 +56,25 @@ static void test_cast_bounds(void){
         }
     }
 }
+// No point of a body may show in the window when the body is left out.
+static void test_cast_in_window(void){
+    unsigned state=1,kept=0,dropped=0;
+#define RANDOM(lo,hi) ((lo)+((hi)-(lo))*((state=state*1103515245u+12345u)>>8&0xffff)/65535.f)
+    for(unsigned n=0;n<200000;n++){
+        float x=RANDOM(-1,1),y=RANDOM(-.6f,.6f);
+        CastWindow clip={x,x+RANDOM(0,.6f),y,y+RANDOM(0,.4f)};
+        float depth=RANDOM(-3,60),side=RANDOM(-40,40),height=RANDOM(-20,20);
+        if(cast_in_window(&clip,depth,side,height)){kept++;continue;}
+        dropped++;
+        for(unsigned k=0;k<24;k++){
+            float dx=RANDOM(-3,3),dy=RANDOM(-3,3),dz=RANDOM(-3,3);
+            if(dx*dx+dy*dy+dz*dz>9)continue;
+            float px=(side+dx)/(depth+dz),py=(height+dy)/(depth+dz);
+            assert(px<clip.left || px>clip.right || py<clip.bottom || py>clip.top);
+        }
+    }
+    assert(kept>10000 && dropped>10000);
+}
 static void test_cast_windows(void){
     CastWindow view=cast_window(cast_slope(1));
     CastWindow left={INFINITY,-INFINITY,INFINITY,-INFINITY};
@@ -103,6 +122,7 @@ static void test_sampling(void){
 }
 int main(void){
     test_cast_windows();
+    test_cast_in_window();
     test_sampling();
     test_cast_bounds();
     test_aperture_overlap();

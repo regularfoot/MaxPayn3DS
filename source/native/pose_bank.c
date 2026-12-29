@@ -80,7 +80,7 @@ unsigned pose_clip_id(unsigned handle){
 }
 
 enum {FRAME_PAGES=64,LEGACY_PAGES=48,LEGACY_FRAMES=4,FRAME_CACHE_LIMIT=8*1024*1024};
-typedef struct {unsigned clip,first,stamp;unsigned char *data;} FramePage;
+typedef struct {unsigned clip,first,stamp;unsigned char *data;bool asked;} FramePage;
 static FramePage pages[FRAME_PAGES];static unsigned page_clock;
 static unsigned page_limit=LEGACY_PAGES,frames_per_page=LEGACY_FRAMES;
 static unsigned char *frame_pool;static size_t frame_pool_bytes;
@@ -91,11 +91,102 @@ static uint64_t frame_reads,frame_read_bytes;
 enum {RESIDENT_LIMIT=2*1024*1024};
 static unsigned char *resident[1025];static size_t resident_bytes;
 
+// Playback runs forward through a clip, so the page after the current one is
+// known a quarter of a second early. A worker fetches it: one SD read inside
+// skinning costs about 14 ms, most of a frame.
+#ifdef __3DS__
+enum {AHEAD_REQUESTS=16};
+static struct {
+    Thread thread;LightLock lock;LightEvent wake,done;
+    struct {unsigned clip,first;} queue[AHEAD_REQUESTS];unsigned count;
+    FramePage *page;unsigned clip,first; // The read in flight; its page is off limits.
+    bool stop;
+} ahead;
+static void ahead_lock(void){if(ahead.thread)LightLock_Lock(&ahead.lock);}
+static void ahead_unlock(void){if(ahead.thread)LightLock_Unlock(&ahead.lock);}
+static bool ahead_busy(const FramePage *page){return ahead.page==page;}
+// Call with the lock held.
+static void ahead_wait(void){
+    while(ahead.page){
+        LightLock_Unlock(&ahead.lock);LightEvent_Wait(&ahead.done);LightLock_Lock(&ahead.lock);
+    }
+}
+static bool ahead_loading(unsigned clip,unsigned first){return ahead.page && ahead.clip==clip && ahead.first==first;}
+static void ahead_worker(void *arg){
+    (void)arg;FILE *stream=campaign_file("poses.pak");
+    if(stream)setvbuf(stream,NULL,_IONBF,0);
+    for(;;){
+        LightEvent_Wait(&ahead.wake);
+        for(;;){
+            LightLock_Lock(&ahead.lock);
+            if(ahead.stop){LightLock_Unlock(&ahead.lock);if(stream)fclose(stream);return;}
+            if(!ahead.count){LightLock_Unlock(&ahead.lock);break;}
+            unsigned clip=ahead.queue[0].clip,first=ahead.queue[0].first;
+            memmove(ahead.queue,ahead.queue+1,--ahead.count*sizeof *ahead.queue);
+            FramePage *victim=stream && frame_pool?pages:NULL;
+            for(unsigned i=0;victim && i<page_limit;i++){
+                if(pages[i].clip==clip && pages[i].first==first)victim=NULL;
+                else if(pages[i].stamp<victim->stamp)victim=pages+i;
+            }
+            // Never push out a page that the current poses still use.
+            if(victim && victim->stamp && page_clock-victim->stamp<FRAME_PAGES)victim=NULL;
+            if(!victim){LightLock_Unlock(&ahead.lock);continue;}
+            victim->clip=victim->stamp=0;
+            ahead.page=victim;ahead.clip=clip;ahead.first=first;LightEvent_Clear(&ahead.done);
+            size_t stride=bone_count*48;
+            unsigned n=clips[clip].frames-first;if(n>frames_per_page)n=frames_per_page;
+            LightLock_Unlock(&ahead.lock);
+            bool ok=!fseek(stream,clips[clip].offset+first*stride,SEEK_SET) && fread(victim->data,stride,n,stream)==n;
+            LightLock_Lock(&ahead.lock);
+            if(ok){victim->clip=clip;victim->first=first;victim->stamp=++page_clock;victim->asked=false;}
+            ahead.page=NULL;LightEvent_Signal(&ahead.done);
+            LightLock_Unlock(&ahead.lock);
+        }
+    }
+}
+// Call with the lock held, for a page that playback has just used.
+static void ahead_request(FramePage *page){
+    if(!ahead.thread || !frame_pool || page->asked)return;
+    page->asked=true;
+    unsigned clip=page->clip,next=page->first+frames_per_page;
+    if(next>=clips[clip].frames){
+        if(!metadata || !(metadata[clip].flags&1))return;
+        next=metadata[clip].loop_start/frames_per_page*frames_per_page;
+    }
+    for(unsigned i=0;i<page_limit;i++)if(pages[i].clip==clip && pages[i].first==next)return;
+    if(ahead_loading(clip,next) || ahead.count==AHEAD_REQUESTS)return;
+    ahead.queue[ahead.count].clip=clip;ahead.queue[ahead.count++].first=next;
+    LightEvent_Signal(&ahead.wake);
+}
+static void ahead_open(void){
+    if(ahead.thread)return;
+    LightLock_Init(&ahead.lock);LightEvent_Init(&ahead.wake,RESET_ONESHOT);LightEvent_Init(&ahead.done,RESET_STICKY);
+    ahead.count=0;ahead.page=NULL;ahead.stop=false;
+    // Without a worker every page is read on demand, as before.
+    ahead.thread=threadCreate(ahead_worker,NULL,16*1024,0x31,-2,false);
+}
+static void ahead_close(void){
+    if(!ahead.thread)return;
+    LightLock_Lock(&ahead.lock);ahead.stop=true;LightLock_Unlock(&ahead.lock);LightEvent_Signal(&ahead.wake);
+    threadJoin(ahead.thread,UINT64_MAX);threadFree(ahead.thread);ahead.thread=NULL;
+}
+#else
+static void ahead_lock(void){}
+static void ahead_unlock(void){}
+static bool ahead_busy(const FramePage *page){(void)page;return false;}
+static void ahead_wait(void){}
+static bool ahead_loading(unsigned clip,unsigned first){(void)clip;(void)first;return false;}
+static void ahead_request(FramePage *page){(void)page;}
+static void ahead_close(void){}
+#endif
+
 static void release_frame_pages(void){
+    ahead_lock();ahead_wait();
     if(frame_pool)resident_free(frame_pool);
     else for(unsigned i=0;i<FRAME_PAGES;i++)free(pages[i].data);
     memset(pages,0,sizeof pages);frame_pool=NULL;frame_pool_bytes=0;page_clock=0;
     page_limit=LEGACY_PAGES;frames_per_page=LEGACY_FRAMES;
+    ahead_unlock();
 }
 static bool prepare_frame_pool(size_t budget,unsigned preferred_frames){
     release_frame_pages();if(!bone_count)return false;
@@ -125,7 +216,7 @@ void pose_bank_prepare_cache(void){
 #ifdef __3DS__
     bool enhanced=false;
     APT_CheckNew3DS(&enhanced);
-    prepare_frame_pool(streaming_budget(linearSpaceFree()),enhanced?64:32);
+    if(prepare_frame_pool(streaming_budget(linearSpaceFree()),enhanced?64:32))ahead_open();
 #else
     (void)prepare_frame_pool;(void)streaming_budget;
 #endif
@@ -158,6 +249,7 @@ PoseCacheStats pose_bank_cache_stats(void){
 }
 
 void pose_bank_close(void) {
+    ahead_close();
     free(transition_rules);free(transition_actions);free(transition_pairs);
     transition_rules=NULL;transition_actions=NULL;transition_pairs=NULL;
     transition_count=transition_copies=transition_phases=0;
@@ -431,7 +523,10 @@ bool pose_bank_open(void) {
         if(!memchr(skins[i].name,0,64))goto fail;
         for(unsigned j=0;j<16;j++)if(skins[i].slot[j]>h.clips)goto fail;
     }
-    skin_count=h.skins;clip_count=h.clips;bone_count=h.bones;if(!read_local_skeleton() || !read_index() || !read_transition_rules() || !read_metadata() || !read_cues() || !read_skin_rules() || !read_body_sets())goto fail;return true;
+    skin_count=h.skins;clip_count=h.clips;bone_count=h.bones;if(!read_local_skeleton() || !read_index() || !read_transition_rules() || !read_metadata() || !read_cues() || !read_skin_rules() || !read_body_sets())goto fail;
+    // From here on only whole pages are read: straight into place, in one request.
+    fclose(file);file=campaign_file("poses.pak");if(!file)goto fail;
+    setvbuf(file,NULL,_IONBF,0);return true;
 fail:pose_bank_close();return false;
 }
 uint16_t pose_bank_find(const char *name,unsigned variant) {
@@ -500,15 +595,15 @@ bool pose_bank_preload_player(unsigned skin){
     }
     return true;
 }
-static bool read_key(unsigned clip,unsigned frame,unsigned bones,void *matrix) {
-    if(!clip || clip>clip_count || frame>=clips[clip].frames || bones!=bone_count)return false;
-    size_t stride=bones*48;unsigned first=frame/frames_per_page*frames_per_page;
-    if(resident[clip]){if(matrix)memcpy(matrix,resident[clip]+frame*stride,stride);return true;}
-    FramePage *page=pages;
+static bool cached_key(unsigned clip,unsigned frame,size_t stride,void *matrix) {
+    unsigned first=frame/frames_per_page*frames_per_page;
+    if(ahead_loading(clip,first))ahead_wait();
+    FramePage *page=NULL;
     for(unsigned i=0;i<page_limit;i++){
         FramePage *candidate=pages+i;
+        if(ahead_busy(candidate))continue;
         if(candidate->clip==clip && candidate->first==first){page=candidate;break;}
-        if(candidate->stamp<page->stamp)page=candidate;
+        if(!page || candidate->stamp<page->stamp)page=candidate;
     }
     if(page->clip!=clip || page->first!=first){
         if(!page->data)page->data=malloc(frames_per_page*stride);
@@ -523,11 +618,20 @@ static bool read_key(unsigned clip,unsigned frame,unsigned bones,void *matrix) {
         frame_reads++;
         if(fseek(file,clips[clip].offset+first*stride,SEEK_SET))return false;
         size_t got=fread(page->data,stride,n,file);frame_read_bytes+=got*stride;if(got!=n)return false;
-        page->clip=clip;page->first=first;
+        page->clip=clip;page->first=first;page->asked=false;
     }
     page->stamp=++page_clock;
-    if(matrix)memcpy(matrix,page->data+(frame-first)*stride,stride);
+    if(matrix){memcpy(matrix,page->data+(frame-first)*stride,stride);ahead_request(page);}
     return true;
+}
+static bool read_key(unsigned clip,unsigned frame,unsigned bones,void *matrix) {
+    if(!clip || clip>clip_count || frame>=clips[clip].frames || bones!=bone_count)return false;
+    size_t stride=bones*48;
+    if(resident[clip]){if(matrix)memcpy(matrix,resident[clip]+frame*stride,stride);return true;}
+    ahead_lock();
+    bool ok=cached_key(clip,frame,stride,matrix);
+    ahead_unlock();
+    return ok;
 }
 bool pose_bank_read_local(unsigned clip,unsigned frame,unsigned bones,void *matrix){
     return read_key(pose_clip_id(clip),frame,bones,matrix);

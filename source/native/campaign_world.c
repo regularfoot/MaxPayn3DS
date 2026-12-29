@@ -1,6 +1,7 @@
 #include "campaign_file.h"
 #include "alpha_pass.h"
 #include "campaign_world.h"
+#include "mesh_order.h"
 #include "campaign_bounds.h"
 #include "campaign_combat.h"
 #include "scene.h"
@@ -18,6 +19,7 @@
 
 typedef struct {Point pos;float uv[2],light[2];} Vertex;
 typedef struct {uint16_t base,light;int32_t prop;uint32_t count;} Batch;
+#include "mesh_split.h"
 enum { TEXTURE_INDEX=0x1fff, DEPTH_DECAL=0x2000, BLEND_SOLID_CORE=0x4000, ALPHA_TEST_127=0x8000 };
 enum { CULL_BACK_FACES=0x2000 };
 // Remote traces have no joined scene buffer. Encode the original face and its
@@ -29,7 +31,10 @@ typedef struct {Point lo,hi;} RayBounds;
 typedef struct {
     Batch *batches;
     RayBounds *bounds;
+    float *area; // Per batch, in square metres.
     Vertex *vertices;
+    unsigned *starts;  // Per batch: its first vertex, or its first index with INDEXED set.
+    uint16_t *indices; // Behind the vertices, in the same allocation.
     unsigned count,total,modes;
     C3D_BufInfo binding;
 } Mesh;
@@ -60,9 +65,11 @@ typedef struct GuestMesh {
     unsigned owner;
     C3D_Mtx placement;
     PropSet props;
+    PropSet inside; // Those of them that still reach into the room itself.
     struct GuestMesh *next;
 } GuestMesh;
-typedef struct {const Solid *solid;unsigned owner,first;float placement[12];} GuestSolid;
+// "matrix" and "mask" are those the joined faces were last built with.
+typedef struct {const Solid *solid;unsigned owner,first;float placement[12],matrix[12];uint16_t mask;bool built;unsigned shifts;} GuestSolid;
 typedef struct {Point position;float radius;Point rgb;} MapLight;
 typedef struct {unsigned room;Point position,axis,rgb;float radius,inner_cos,outer_cos;} ConeLight;
 typedef struct {
@@ -72,6 +79,7 @@ typedef struct {
     RoomInfo info;
     Aperture *openings;
     Mesh geometry, masks;
+    RayBounds bounds;
     uint8_t *solid_data,*materials,*masks_live;
     unsigned solid_bytes,faces;bool check_player,pierceable;
     SceneBounds *blocks,*live_blocks;
@@ -102,6 +110,7 @@ static struct {
     uint8_t *collision_masks;
     Triangle *joined;uint8_t *joined_masks;SceneBounds *joined_blocks;
     unsigned joined_capacity,guest_count;
+    unsigned joined_room; // current room plus one while the joined buffers start with its faces
     GuestSolid guest_solids[CAMPAIGN_PROPS];
     Aperture *openings;
     unsigned current,camera_path[2],surface_mask,draw_modes;
@@ -114,19 +123,96 @@ static bool read_data(void *out,size_t size,size_t count) {
     return !count || fread(out,size,count,world.file)==count;
 }
 static bool seek_to(unsigned index) {return fseek(world.file,world.offset[index],SEEK_SET)==0;}
+static bool in_vram(const void *p){return (uintptr_t)p-0x1f000000u<0x600000u;}
 static void free_mesh(Mesh *mesh) {
-    if(mesh->vertices) linearFree(mesh->vertices);
-    free(mesh->batches);free(mesh->bounds);*mesh=(Mesh){0};
+    if(mesh->vertices){if(in_vram(mesh->vertices))vramFree(mesh->vertices);else linearFree(mesh->vertices);}
+    free(mesh->batches);free(mesh->bounds);free(mesh->area);free(mesh->starts);*mesh=(Mesh){0};
 }
 static void clear_room(void) {
     scene_close();
     world.solids=NULL;world.collision=NULL;world.collision_masks=NULL;
     world.collision_ready=false;
-    world.guest_count=0;
+    world.guest_count=0;world.joined_room=0;
     memset(&world.info,0,sizeof world.info);
+}
+// The GPU reads textures from main memory slower than it fills pixels. Copies of
+// those that cover most of a room go to the video memory that is still free.
+// The originals stay, so a copy can be dropped at any time.
+static struct {
+    struct {unsigned id;void *slow;} copy[32];
+    unsigned count,room,waiting,steady; // Rooms plus one; 0 is none.
+} fast;
+static void fast_drop(unsigned i){
+    C3D_Tex *tex=world.textures+fast.copy[i].id;
+    vramFree(tex->data);tex->data=fast.copy[i].slow;fast.copy[i]=fast.copy[--fast.count];
+}
+// Once the view has stayed in another room for a moment. Running through a
+// door and back must not copy a megabyte each time.
+bool campaign_textures_due(void){
+    if(!world.file || !world.enhanced)return false;
+    unsigned room=world.views[0].room+1;
+    if(room!=fast.waiting){fast.waiting=room;fast.steady=0;}
+    return fast.steady<20?(fast.steady++,false):fast.room!=room;
+}
+static bool set_contains(const PropSet *set,unsigned id);
+static void fast_score(float *score,const StageRoom *r,const PropSet *only,float weight){
+    for(unsigned i=0;r->geometry.area && i<r->geometry.count;i++){
+        const Batch *b=r->geometry.batches+i;
+        if((b->prop>=0 && campaign_props[b->prop].hidden) || (only && (b->prop<0 || !set_contains(only,b->prop))))continue;
+        score[b->base&TEXTURE_INDEX]+=weight*r->geometry.area[i];
+    }
+}
+// Citro3D queues only 32 GPU commands per frame.
+// Only with the GPU idle and no recorded frame waiting: those hold addresses.
+void campaign_place_textures(size_t keep){
+    fast.room=world.views[0].room+1;
+    float *score=calloc(world.h.textures,sizeof *score);if(!score)return;
+    const StageRoom *r=world.rooms+world.views[0].room;
+    fast_score(score,r,NULL,1);
+    // A train that stands here can belong to another room.
+    for(const GuestMesh *g=r->guests;g;g=g->next)if(g->inside.count)fast_score(score,world.rooms+g->owner,&g->inside,1);
+    for(unsigned i=0;i<r->info.exits;i++)fast_score(score,world.rooms+r->openings[i].exit.room,NULL,.2f);
+    unsigned pick[32],picks=0;size_t room=vramSpaceFree();
+    for(unsigned i=0;i<fast.count;i++)room+=C3D_TexCalcTotalSize(world.textures[fast.copy[i].id].size,world.textures[fast.copy[i].id].maxLevel);
+    while(picks<32){
+        // The most area for each byte first, as far as they fit.
+        unsigned best=0;float gain=0;
+        for(unsigned id=2;id<world.h.textures;id++){
+            const C3D_Tex *t=world.textures+id;
+            if(score[id]<=0 || !world.loaded[id])continue;
+            bool copied=false;
+            for(unsigned i=0;i<fast.count;i++)copied|=fast.copy[i].id==id;
+            size_t bytes=C3D_TexCalcTotalSize(t->size,t->maxLevel);
+            if((in_vram(t->data) && !copied) || bytes+keep>room){score[id]=0;continue;}
+            if(score[id]/bytes>gain){gain=score[id]/bytes;best=id;}
+        }
+        if(!best)break;
+        room-=C3D_TexCalcTotalSize(world.textures[best].size,world.textures[best].maxLevel);score[best]=0;pick[picks++]=best;
+    }
+    free(score);
+    for(unsigned i=fast.count;i--;){
+        bool stays=false;
+        for(unsigned j=0;j<picks;j++)stays|=pick[j]==fast.copy[i].id;
+        if(!stays)fast_drop(i);
+    }
+    unsigned copies=0;
+    for(unsigned j=0;j<picks;j++){
+        bool there=false;
+        for(unsigned i=0;i<fast.count;i++)there|=fast.copy[i].id==pick[j];
+        C3D_Tex *tex=world.textures+pick[j];size_t bytes=C3D_TexCalcTotalSize(tex->size,tex->maxLevel);
+        if(!there && copies==20){fast.room=0;break;} // The rest follows in the next frame.
+        void *to=there?NULL:vramAlloc(bytes);if(!to)continue;
+        if(vramSpaceFree()<keep){vramFree(to);continue;}
+        // The first one also splits the frame. Within it, copies only join the queue.
+        if(copies++)GX_TextureCopy(tex->data,0,to,0,bytes,8);
+        else C3D_SyncTextureCopy(tex->data,0,to,0,bytes,8);
+        fast.copy[fast.count].id=pick[j];fast.copy[fast.count++].slow=tex->data;tex->data=to;
+    }
 }
 void campaign_close(void) {
     if (!world.file) return;
+    while(fast.count)fast_drop(0);
+    memset(&fast,0,sizeof fast);
     clear_room();campaign_bounds_close();
     free_mesh(&world.sky);alpha_close();
     if(world.rooms)for(unsigned i=0;i<world.h.rooms;i++){
@@ -257,7 +343,7 @@ const CampaignExit *campaign_room_exit(unsigned room,unsigned slot){
 const CampaignExit *campaign_exit(unsigned slot) {return slot<world.info.exits?&world.openings[slot].exit:NULL;}
 
 static bool bind_mesh(Mesh *m) {
-    GSPGPU_FlushDataCache(m->vertices,m->total*sizeof(Vertex));
+    if(!in_vram(m->vertices))GSPGPU_FlushDataCache(m->vertices,m->total*sizeof(Vertex));
     BufInfo_Init(&m->binding);
     return BufInfo_Add(&m->binding,m->vertices,sizeof(Vertex),3,0x210)>=0;
 }
@@ -299,6 +385,83 @@ static bool paired_glass_quad(const Vertex *vertices) {
     return fabsf(FVec3_Dot(first_normal,FVec3_New(b.x-a.x,b.y-a.y,b.z-a.z)))<=
            .00001f*FVec3_Magnitude(first_normal);
 }
+enum { INDEXED=0x80000000u };
+// Neighbouring triangles share most corners. With an index list the GPU fetches
+// and transforms each of them once, and the room takes about 40 % less memory.
+// Blended surfaces keep plain vertices: their depth offset reads them, and the
+// blend queue draws them as they are.
+// The GPU reads video memory without competing with the CPU for main memory.
+// The render targets come later: one of twice the width, one for the second
+// eye. Lightmaps go before geometry. Every room pixel samples one, without mipmaps.
+enum { VRAM_TARGETS=2304u<<10, VRAM_LIGHTMAPS=1152u<<10 };
+static void move_to_vram(Mesh *m,size_t bytes){
+    bytes=(bytes+15)&~15u;
+    Vertex *fast=vramAlloc(bytes);if(!fast)return;
+    // libctru knows the free space only once something was allocated.
+    if(vramSpaceFree()<VRAM_TARGETS+VRAM_LIGHTMAPS){vramFree(fast);return;}
+    GSPGPU_FlushDataCache(m->vertices,bytes);
+    C3D_SyncTextureCopy((u32*)m->vertices,0,(u32*)fast,0,bytes,8);
+    m->indices=(uint16_t*)((uint8_t*)fast+((uint8_t*)m->indices-(uint8_t*)m->vertices));
+    linearFree(m->vertices);m->vertices=fast;
+}
+static bool index_mesh(Mesh *m){
+    unsigned largest=0,indexed=0;
+    for(unsigned i=0;i<m->count;i++){
+        const Batch *b=m->batches+i;
+        if((b->light>>14) || (b->base&BLEND_SOLID_CORE))continue;
+        indexed+=b->count;if(b->count>largest)largest=b->count;
+    }
+    if(!indexed)return true;
+    unsigned slots=64;while(slots<2*largest)slots*=2;
+    uint16_t *table=slots<=65536?malloc(slots*sizeof *table):NULL,*list=malloc(indexed*sizeof *list);
+    m->starts=malloc(m->count*sizeof *m->starts);
+    if(!table || !list || !m->starts){free(table);free(list);free(m->starts);m->starts=NULL;return true;}
+    unsigned read=0,used=0,listed=0;
+    for(unsigned i=0;i<m->count;i++){
+        const Batch *b=m->batches+i;const Vertex *from=m->vertices+read;read+=b->count;
+        // Unique vertices are written over the ones already read.
+        if((b->light>>14) || (b->base&BLEND_SOLID_CORE) || used+b->count>=UINT16_MAX){
+            memmove(m->vertices+used,from,b->count*sizeof(Vertex));
+            m->starts[i]=used;used+=b->count;continue;
+        }
+        m->starts[i]=INDEXED|listed;
+        mesh_share(m->vertices,sizeof(Vertex),&used,from,b->count,list+listed,table,slots);
+        listed+=b->count;
+    }
+    free(table);
+    Vertex *fitted=native_asset_alloc(used*sizeof(Vertex)+listed*sizeof *list+15);
+    bool ok=fitted!=NULL;
+    if(ok){
+        memcpy(fitted,m->vertices,used*sizeof(Vertex));
+        m->indices=(uint16_t*)(fitted+used);memcpy(m->indices,list,listed*sizeof *list);
+        linearFree(m->vertices);m->vertices=fitted;m->total=used;
+        GSPGPU_FlushDataCache(m->indices,listed*sizeof *list);
+    }
+    free(list);
+    if(ok)move_to_vram(m,used*sizeof(Vertex)+listed*sizeof *list);
+    return ok && bind_mesh(m);
+}
+static void draw_mesh_batch(const Mesh *m,unsigned batch,unsigned at,unsigned count){
+    if(m->starts && (m->starts[batch]&INDEXED))
+        C3D_DrawElements(GPU_TRIANGLES,count,C3D_UNSIGNED_SHORT,m->indices+(m->starts[batch]&~INDEXED));
+    else C3D_DrawArrays(GPU_TRIANGLES,at,count);
+}
+static void split_mesh(Mesh *m){
+    MeshSplit s={0};unsigned largest=0;
+    for(unsigned i=0;i<m->count;i++)if(m->batches[i].count>largest)largest=m->batches[i].count;
+    if(largest<=3*SPLIT_TRIANGLES)return;
+    s.scratch=malloc(largest*sizeof(Vertex));bool ok=s.scratch!=NULL;
+    Vertex *v=m->vertices;
+    for(unsigned i=0;ok && i<m->count;v+=m->batches[i++].count){
+        const Batch b=m->batches[i];
+        // Blended surfaces keep their order.
+        bool solid=!(b.light>>14) && !(b.base&BLEND_SOLID_CORE);
+        ok=solid?split_group(&s,b,v,b.count,0):split_add(&s,b,b.count);
+    }
+    free(s.scratch);
+    if(ok){free(m->batches);m->batches=s.list;m->count=s.count;}
+    else free(s.list);
+}
 static bool read_mesh(Mesh *m,unsigned count,unsigned expected) {
     if(count>4096) return false;
     if(!count) return expected==0 || expected==UINT32_MAX;
@@ -315,9 +478,11 @@ static bool read_mesh(Mesh *m,unsigned count,unsigned expected) {
     m->vertices=native_asset_alloc(m->total*sizeof(Vertex));
     if(!m->vertices || !read_data(m->vertices,sizeof(Vertex),m->total) || !bind_mesh(m))return false;
     // The worldsphere follows the camera. Only room geometry needs bounds.
-    if(expected==UINT32_MAX)return true;
+    if(expected==UINT32_MAX)return index_mesh(m);
+    split_mesh(m);count=m->count;
     m->bounds=malloc(count*sizeof(*m->bounds));
-    if(!m->bounds)return false;
+    m->area=calloc(count,sizeof *m->area);
+    if(!m->bounds || !m->area)return false;
     unsigned first=0;
     for(unsigned i=0;i<count;i++){
         Batch *batch=m->batches+i;
@@ -337,9 +502,14 @@ static bool read_mesh(Mesh *m,unsigned count,unsigned expected) {
             if(p.y>box.hi.y)box.hi.y=p.y;
             if(p.z>box.hi.z)box.hi.z=p.z;
         }
+        for(unsigned j=first;j+2<end;j+=3){
+            Point a=m->vertices[j].pos,b=m->vertices[j+1].pos,c=m->vertices[j+2].pos;
+            C3D_FVec n=FVec3_Cross(FVec3_New(b.x-a.x,b.y-a.y,b.z-a.z),FVec3_New(c.x-a.x,c.y-a.y,c.z-a.z));
+            m->area[i]+=.5f*FVec3_Magnitude(n);
+        }
         m->bounds[i]=box;first=end;
     }
-    return true;
+    return index_mesh(m);
 }
 static bool read_room_header(unsigned room,RoomInfo *info,Aperture *openings) {
     if(room>=world.h.rooms || !seek_to(1+room)) return false;
@@ -401,8 +571,10 @@ static void update_face_masks(StageRoom *room,const Solid *solid){
     for(unsigned j=solid->first;j<solid->first+solid->count;j++)
         room->masks_live[j]=((room->materials[j]>>4)&solid->mask) | flags;
 }
-static bool join_guest_collision(void);
+typedef struct {unsigned first,end;bool masks;} FaceChange;
+static bool join_guest_collision(FaceChange own);
 bool campaign_collision(void) {
+    FaceChange own={UINT32_MAX,0,false};
     StageRoom *room=world.rooms+world.current;
     // Refit the authored room cache first. Rendering visitors and collision
     // visitors must then use the same portal placement and current DO matrix.
@@ -415,7 +587,7 @@ bool campaign_collision(void) {
         bool moved=p && p->moved,changed=s->moved!=moved;
         if(s->mask!=mask || changed){
             s->moved=moved;
-            s->mask=mask;update_face_masks(room,s);
+            s->mask=mask;update_face_masks(room,s);own.masks=true;
         }
         if(!changed && (!moved || !memcmp(s->matrix,p->matrix,sizeof s->matrix)))continue;
         if(!p->moved) memcpy(world.collision+s->first,s->original,s->count*sizeof(Triangle));
@@ -439,9 +611,11 @@ bool campaign_collision(void) {
         s->displaced=true;world.rooms[world.current].check_player=true;
         if(s->moved)memcpy(s->matrix,p->matrix,sizeof s->matrix);
         scene_refit(s->first,s->count);
+        if(s->first<own.first)own.first=s->first;
+        if(s->first+s->count>own.end)own.end=s->first+s->count;
     }
     campaign_update_moving_rooms();
-    return world.collision_ready && join_guest_collision();
+    return world.collision_ready && join_guest_collision(own);
 }
 // Measure the clearance to actual panel faces in both poses. A panel which
 // is already touching the capsule may still move away from it.
@@ -673,6 +847,28 @@ static PlatformContact standing_on(Point feet,float reach) {
     return campaign_platform_contact(prop,feet);
 }
 PlatformContact campaign_standing_on(Point feet){return standing_on(feet,.12f);}
+static void affine(float out[12],const C3D_Mtx *m);
+static bool set_contains(const PropSet *set,unsigned id);
+static bool solid_overlaps(const Solid *s,Point lower,Point upper);
+static void map_ray(const C3D_Mtx *matrix,Point *start,Point *dir);
+// Whether a visitor of another room can be on a segment at all, by the same
+// boxes as the full trace. Most characters stand nowhere near a passing train.
+static bool guest_near(const StageRoom *r,Point start,Point dir,float length){
+    for(const GuestMesh *g=r->guests;g;g=g->next){
+        if(!g->props.count)continue;
+        C3D_Mtx inverse=g->placement;Mtx_Inverse(&inverse);
+        Point a=start,d=dir;map_ray(&inverse,&a,&d);
+        Point b={a.x+length*d.x,a.y+length*d.y,a.z+length*d.z};
+        Point lo={fminf(a.x,b.x),fminf(a.y,b.y),fminf(a.z,b.z)},hi={fmaxf(a.x,b.x),fmaxf(a.y,b.y),fmaxf(a.z,b.z)};
+        const StageRoom *home=world.rooms+g->owner;
+        for(unsigned i=0;i<home->info.solids;i++){
+            const Solid *s=home->solids+i;
+            if(s->prop>=0 && set_contains(&g->props,s->prop) && (prop_channels(campaign_props+s->prop)&SCENE_BODY) &&
+               solid_overlaps(s,lo,hi))return true;
+        }
+    }
+    return false;
+}
 PlatformContact campaign_actor_support(unsigned room,Point feet){
     // Authored actors can start 12.5 cm above a deck. Match the remote-room
     // contact tolerance; their death animation does not run locomotion's snap.
@@ -681,6 +877,7 @@ PlatformContact campaign_actor_support(unsigned room,Point feet){
     if(death_volume(contact.prop))contact.prop=-1;
     if(room>=world.h.rooms || !world.rooms[room].guests || contact.prop>=0)return contact;
     Hit hit;int prop;Point from=feet;from.y+=.15f;
+    if(!guest_near(world.rooms+room,from,(Point){0,-1,0},.30f))return contact;
     if(!campaign_support_trace(room,from,.30f,&hit,&prop) ||
        prop<0 || hit.normal.y<=.62f || !remote_guest_face(hit.face))return contact;
     for(const GuestMesh *g=world.rooms[room].guests;g;g=g->next){
@@ -747,6 +944,7 @@ static bool load_textures(const Mesh *m,unsigned base_limit,unsigned world_limit
             if(!seek_to(index) || !native_texture_read_limit(world.file,&world.textures[id],limit,relight))return false;
             if(!j && m!=&world.sky && world.enhanced && world.textures[id].fmt==GPU_RGB565)
                 C3D_TexSetLodBias(world.textures+id,-.25f);
+            if(j && world.enhanced)native_texture_to_vram(world.textures+id,VRAM_TARGETS);
             world.loaded[id]=true;
             if(ftell(world.file)!=(long)world.offset[index+1]) return false;
         }
@@ -861,6 +1059,13 @@ static bool prepare_stage(void) {
         memset(r->masks_live,SCENE_BODY|SCENE_SHOT,r->faces);
         r->solid_data=malloc(r->solid_bytes?r->solid_bytes:1);
         if(!r->solid_data || !read_data(r->solid_data,1,r->solid_bytes) || !index_solids(r) || !load_textures(&r->geometry,world_limit,world_limit))return false;
+        if(r->faces)scene_face_bounds((Triangle*)r->solid_data,r->faces,&r->bounds.lo,&r->bounds.hi);
+        else r->bounds=r->geometry.bounds?r->geometry.bounds[0]:(RayBounds){{0,0,0},{0,0,0}};
+        for(unsigned i=0;r->geometry.bounds && i<r->geometry.count;i++){
+            extend_box(&r->bounds,r->geometry.bounds[i].lo);extend_box(&r->bounds,r->geometry.bounds[i].hi);
+        }
+        for(unsigned i=0;i<r->info.exits;i++)
+            for(unsigned k=0;k<openings[i].exit.points;k++)extend_box(&r->bounds,openings[i].verts[k]);
         unsigned count=r->info.exits;if(!count)continue;
         r->openings=malloc(count*sizeof(Aperture));if(!r->openings)return false;
         memcpy(r->openings,openings,count*sizeof(Aperture));
@@ -963,7 +1168,7 @@ static void build_views(const unsigned path[2]){
 static bool upper_landing_wall(const Player *body,Point target,bool airborne);
 bool campaign_enter(unsigned room) {
     if(!world.prepared || room>=world.h.rooms)return false;
-    world.collision_ready=false;world.guest_count=0;world.current=room;StageRoom *r=world.rooms+room;
+    world.collision_ready=false;world.guest_count=0;world.joined_room=0;world.current=room;StageRoom *r=world.rooms+room;
     world.info=r->info;world.openings=r->openings;
     world.solids=r->solids;world.collision=(Triangle*)r->solid_data;world.collision_masks=r->masks_live;
     scene_bind(world.collision,r->faces,r->masks_live,r->live_blocks);
@@ -1030,12 +1235,12 @@ static bool cast_opening(const PortalView *parent,unsigned opening,const Camera 
     }
     return cast_intersect(clip,bounds);
 }
-bool campaign_cast_view(unsigned view,const Camera *camera,float slope){
+bool campaign_cast_view(unsigned view,const Camera *camera,float slope,CastWindow *clip){
+    *clip=cast_window(slope);
     if(!view || view>=world.view_count)return true;
     const PortalView *v=world.views+view;
-    CastWindow clip=cast_window(slope);
-    return cast_opening(world.views,v->first,camera,&clip) &&
-           (v->tag<16 || cast_opening(world.views+v->first+1,v->second,camera,&clip));
+    return cast_opening(world.views,v->first,camera,clip) &&
+           (v->tag<16 || cast_opening(world.views+v->first+1,v->second,camera,clip));
 }
 const char *campaign_surface(unsigned face){return campaign_room_surface(world.current,face);}
 const char *campaign_room_surface(unsigned room,unsigned face){
@@ -1199,21 +1404,37 @@ static void affine(float out[12],const C3D_Mtx *m){
         out[i]=m->r[i].x;out[3+i]=m->r[i].y;out[6+i]=m->r[i].z;out[9+i]=m->r[i].w;
     }
 }
-static bool join_guest_collision(void){
+static bool same_turn(const float *a,const float *b){
+    for(unsigned i=0;i<9;i++)if(fabsf(a[i]-b[i])>1e-7f)return false;
+    return true;
+}
+static void shift_faces(Triangle *t,unsigned count,Point d){
+    for(;count--;t++){
+        t->a.x+=d.x;t->a.y+=d.y;t->a.z+=d.z;
+        t->b.x+=d.x;t->b.y+=d.y;t->b.z+=d.z;
+        t->c.x+=d.x;t->c.y+=d.y;t->c.z+=d.z;
+    }
+}
+// A train can pass for minutes. Copy and place again only what has changed since
+// the last call: the room's own faces rarely do, and waiting carriages don't.
+static bool join_guest_collision(FaceChange own){
     StageRoom *r=world.rooms+world.current;
-    unsigned total=r->faces;world.guest_count=0;
+    unsigned total=r->faces,before=world.guest_count;world.guest_count=0;
     for(const GuestMesh *g=r->guests;g;g=g->next){
         const StageRoom *home=world.rooms+g->owner;
         for(unsigned i=0;i<home->info.solids;i++){
             const Solid *s=home->solids+i;
-            if(s->prop<0 || !set_contains(&g->props,s->prop) || !prop_channels(campaign_props+s->prop))continue;
+            if(s->prop<0 || !set_contains(&g->inside,s->prop) || !prop_channels(campaign_props+s->prop))continue;
             if(world.guest_count>=CAMPAIGN_PROPS)return false;
             GuestSolid *to=world.guest_solids+world.guest_count++;
-            *to=(GuestSolid){.solid=s,.owner=g->owner,.first=total};affine(to->placement,&g->placement);
+            if(to->solid!=s || to->first!=total)to->built=false;
+            to->solid=s;to->owner=g->owner;to->first=total;affine(to->placement,&g->placement);
             total+=s->count;
         }
     }
-    if(!world.guest_count)return true;
+    // Another guest may since have used the faces of those that left.
+    for(unsigned i=world.guest_count;i<before;i++)world.guest_solids[i].built=false;
+    if(!world.guest_count){world.joined_room=0;return true;}
     if(total>world.joined_capacity){
         // Leave the small normal heap to poses, scripts and cast models. The
         // linear arena has room for this contiguous CPU collision cache too.
@@ -1231,17 +1452,49 @@ static bool join_guest_collision(void){
         if(world.joined_masks)linearFree(world.joined_masks);
         if(world.joined_blocks)linearFree(world.joined_blocks);
         world.joined=triangles;world.joined_masks=masks;world.joined_blocks=blocks;
-        world.joined_capacity=capacity;
+        world.joined_capacity=capacity;world.joined_room=0;
     }
-    memcpy(world.joined,world.collision,r->faces*sizeof(Triangle));memcpy(world.joined_masks,r->masks_live,r->faces);
+    if(world.joined_room!=world.current+1){
+        own=(FaceChange){0,r->faces,true};
+        for(unsigned i=0;i<world.guest_count;i++)world.guest_solids[i].built=false;
+        world.joined_room=world.current+1;
+    }
+    if(own.first<own.end)memcpy(world.joined+own.first,world.collision+own.first,(own.end-own.first)*sizeof(Triangle));
+    if(own.masks)memcpy(world.joined_masks,r->masks_live,r->faces);
+    unsigned full_blocks=r->faces/16,first=UINT32_MAX,end=0;
+    enum {EDGES=2*CAMPAIGN_PROPS};static uint32_t edge[EDGES];unsigned edges=0;bool shifted=false;
+    if(own.first<own.end){
+        unsigned block=own.first/16;
+        if(block<full_blocks)memcpy(world.joined_blocks+block,r->live_blocks+block,(full_blocks-block)*sizeof(SceneBounds));
+        if(own.end>full_blocks*16){first=full_blocks*16;end=own.end;}
+    }
     for(unsigned i=0;i<world.guest_count;i++){
-        const GuestSolid *g=world.guest_solids+i;const Solid *s=g->solid;
+        GuestSolid *g=world.guest_solids+i;const Solid *s=g->solid;
         const CampaignProp *p=campaign_props+s->prop;const StageRoom *home=world.rooms+g->owner;
         C3D_Mtx placed,local,combined;matrix(&placed,g->placement);
         if(p->moved){matrix(&local,p->matrix);Mtx_Multiply(&combined,&placed,&local);}else combined=placed;
         float m[12];affine(m,&combined);
         bool level=fabsf(m[1])+fabsf(m[3])+fabsf(m[5])+fabsf(m[7])+fabsf(m[4]-1)<.0001f;
-        unsigned mask=prop_channels(p);
+        unsigned mask=prop_channels(p),state=mask|(p->moved?0x8000:0);
+        if(g->built && g->mask==state && !memcmp(g->matrix,m,sizeof m))continue;
+        // A train that only rolls on: move its placed faces and boxes along.
+        // Now and then they are placed anew, so that rounding cannot add up.
+        if(g->built && g->mask==state && g->shifts<64 && same_turn(g->matrix,m)){
+            Point d={m[9]-g->matrix[9],m[10]-g->matrix[10],m[11]-g->matrix[11]};
+            shift_faces(world.joined+g->first,s->count,d);
+            unsigned last=g->first+s->count,from=(g->first+15)/16,to=last/16;
+            for(unsigned k=from;k<to;k++){
+                SceneBounds *b=world.joined_blocks+k;
+                b->low.x+=d.x;b->low.y+=d.y;b->low.z+=d.z;b->high.x+=d.x;b->high.y+=d.y;b->high.z+=d.z;
+            }
+            // Blocks shared with a neighbour.
+            if(g->first%16 && edges<EDGES)edge[edges++]=g->first;
+            if(last%16 && edges<EDGES)edge[edges++]=last-1;
+            g->shifts++;memcpy(g->matrix,m,sizeof m);shifted=true;continue;
+        }
+        g->built=true;g->shifts=0;g->mask=state;memcpy(g->matrix,m,sizeof m);
+        if(g->first<first)first=g->first;
+        if(g->first+s->count>end)end=g->first+s->count;
         for(unsigned j=0;j<s->count;j++){
             const Triangle *t=s->original+j;
             Point a=apply(m,t->a),b=apply(m,t->b),c=apply(m,t->c);float slope=t->normal_y;
@@ -1255,10 +1508,11 @@ static bool join_guest_collision(void){
                                             (p->moved?SCENE_MOVED:0);
         }
     }
-    unsigned full_blocks=r->faces/16;
-    memcpy(world.joined_blocks,r->live_blocks,full_blocks*sizeof(SceneBounds));
     scene_bind(world.joined,total,world.joined_masks,world.joined_blocks);
-    scene_refit(full_blocks*16,total-full_blocks*16);return true;
+    if(first<end)scene_refit(first,end-first);
+    for(unsigned i=0;i<edges;i++)scene_refit(edge[i],1);
+    if(shifted)scene_moved();
+    return true;
 }
 static void set_membership(PropSet *set,unsigned id,bool present){
     if(set_contains(set,id)==present)return;
@@ -1287,10 +1541,19 @@ void campaign_update_moving_rooms(void){
                 (*ptr)->owner=home;(*ptr)->placement=placed->from;
             }
             set_membership(&(*ptr)->props,id,true);
+            // A long train stays a visitor of every room it came through. Once it
+            // is beyond this one, only the rooms further on need to draw it.
+            C3D_Mtx local,moved;float m[12];
+            matrix(&local,motion);Mtx_Multiply(&moved,&(*ptr)->placement,&local);affine(m,&moved);
+            const RayBounds *space=&world.rooms[placed->room].bounds,*box=&world.prop_bounds[id].box;
+            const float margin=2;
+            set_membership(&(*ptr)->inside,id,bounds_overlap(box->lo,box->hi,m,
+                (Point){space->lo.x-margin,space->lo.y-margin,space->lo.z-margin},
+                (Point){space->hi.x+margin,space->hi.y+margin,space->hi.z+margin}));
         }
         for(unsigned r=0;r<world.h.rooms;r++)if(!visited[r]){
             for(GuestMesh *g=world.rooms[r].guests;g;g=g->next)
-                if(g->owner==home)set_membership(&g->props,id,false);
+                if(g->owner==home){set_membership(&g->props,id,false);set_membership(&g->inside,id,false);}
         }
     }
 }
@@ -1311,7 +1574,10 @@ const C3D_Mtx *campaign_visible_transform(unsigned view){
     const PortalView *v=world.views+view;
     return eye_views[v->tag]?&v->inverse:NULL;
 }
-static const ScreenRect full_view={-1,1,-1,1};
+// The black bars of a cutscene cover a quarter of the picture. Draw nothing there.
+static ScreenRect open_view={-1,1,-1,1};
+static float target_width=240;
+void campaign_set_bars(float part,unsigned width){open_view.l=part*2-1;open_view.r=1-part*2;target_width=width;} // The target lies on its side.
 
 static float decal_bias(float depth,float slope){
     const float rounding=fmaxf(8.f/16777215.f,depth*(4.f/65536.f));
@@ -1348,19 +1614,36 @@ static float decal_depth_offset(const C3D_Mtx *clip,const Vertex *verts,unsigned
     return bias;
 }
 
+static void view_planes(C3D_FVec planes[4],const C3D_Mtx *view,const ScreenRect *rect){
+    planes[0]=FVec4_Subtract(view->r[0],FVec4_Scale(view->r[3],rect->l));
+    planes[1]=FVec4_Subtract(FVec4_Scale(view->r[3],rect->r),view->r[0]);
+    planes[2]=FVec4_Subtract(view->r[1],FVec4_Scale(view->r[3],rect->b));
+    planes[3]=FVec4_Subtract(FVec4_Scale(view->r[3],rect->t),view->r[1]);
+}
+// Whether this eye can see any of a box through the openings of that view.
+bool campaign_box_visible(unsigned view,const C3D_Mtx *clip,Point low,Point high){
+    C3D_FVec planes[4];
+    view_planes(planes,clip,&eye_rects[world.views[view].tag]);
+    return !outside_view(&(RayBounds){low,high},planes);
+}
+// In 3D the GPU can lose the pixels of a small batch while they still wait in
+// its framebuffer cache: a door was gone in one eye and the sky showed instead.
+// Write that cache back before each batch. Only write it back: Citro3D also
+// discards it when it sends the target again, as after C3D_GetFrameBuf, and
+// that took a strip of road out of single frames.
+static void keep_pixels(void){GPUCMD_AddWrite(GPUREG_FRAMEBUFFER_FLUSH,1);}
 static void draw_layer(const Mesh *mesh,int loc,const C3D_Mtx *view,unsigned mode,const ScreenRect *rect,const PropSet *visitors) {
     if(!(mesh->modes&(1u<<mode)))return;
-    C3D_FVec planes[4];
-    if(mesh->bounds){
-        planes[0]=FVec4_Subtract(view->r[0],FVec4_Scale(view->r[3],rect->l));
-        planes[1]=FVec4_Subtract(FVec4_Scale(view->r[3],rect->r),view->r[0]);
-        planes[2]=FVec4_Subtract(view->r[1],FVec4_Scale(view->r[3],rect->b));
-        planes[3]=FVec4_Subtract(FVec4_Scale(view->r[3],rect->t),view->r[1]);
-    }
+    C3D_FVec planes[4],moved_planes[4];
+    if(mesh->bounds)view_planes(planes,view,rect);
+    // Bounds are in authored coordinates. For a prop that has moved, take the
+    // view there. A train would otherwise be drawn whole through every opening.
+    C3D_Mtx moved_view;int placed_prop=-1;
     C3D_SetBufInfo((C3D_BufInfo*)&mesh->binding);
     int last=-2,alpha=-1;unsigned start=0;bool cull_back=false;
     for(unsigned i=0;i<mesh->count;i++) {
-        Batch b=mesh->batches[i];unsigned at=start;start+=b.count;
+        Batch b=mesh->batches[i];unsigned at=mesh->starts?mesh->starts[i]:start;start+=b.count;
+        const unsigned first_part=i;
         bool solid_core=mode==0 && (b.base&BLEND_SOLID_CORE);
         if(((b.light>>14)!=mode && !solid_core) || (visitors && (b.prop<0 || !set_contains(visitors,b.prop))))continue;
         bool front_only=b.light&CULL_BACK_FACES;
@@ -1368,10 +1651,13 @@ static void draw_layer(const Mesh *mesh,int loc,const C3D_Mtx *view,unsigned mod
         CampaignProp *prop=b.prop<0?NULL:&campaign_props[b.prop];
         if(prop && (prop->hidden || director_camera_overlay(b.prop))) continue;
         int transform=prop && prop->moved?b.prop:-1;
-        if(transform<0 && mesh->bounds && outside_view(mesh->bounds+i,planes))continue;
+        if(transform>=0 && transform!=placed_prop){
+            C3D_Mtx m;matrix(&m,prop->matrix);Mtx_Multiply(&moved_view,view,&m);placed_prop=transform;
+            if(mesh->bounds)view_planes(moved_planes,&moved_view,rect);
+        }
+        if(mesh->bounds && outside_view(mesh->bounds+i,transform<0?planes:moved_planes))continue;
         if(mode){
-            C3D_Mtx placed;const C3D_Mtx *matrix_ptr=view;
-            if(transform>=0){C3D_Mtx m;matrix(&m,prop->matrix);Mtx_Multiply(&placed,view,&m);matrix_ptr=&placed;}
+            const C3D_Mtx *matrix_ptr=transform<0?view:&moved_view;
             C3D_Tex *diffuse=world.textures+(b.base&TEXTURE_INDEX);
             C3D_Tex *light=world.textures+(b.light?b.light:1);
             // Projected light keeps decal ordering and the same surface bias.
@@ -1387,9 +1673,7 @@ static void draw_layer(const Mesh *mesh,int loc,const C3D_Mtx *view,unsigned mod
             continue;
         }
         if(transform!=last) {
-            if(transform<0) C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,loc,view);
-            else {C3D_Mtx m,combined;matrix(&m,prop->matrix);Mtx_Multiply(&combined,view,&m);
-                C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,loc,&combined);}
+            C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,loc,transform<0?view:&moved_view);
             last=transform;
         }
         if(front_only!=cull_back){
@@ -1405,8 +1689,14 @@ static void draw_layer(const Mesh *mesh,int loc,const C3D_Mtx *view,unsigned mod
             if(diffuse->fmt==GPU_RGB8 || diffuse->fmt==GPU_RGB565)C3D_ColorLogicOp(GPU_LOGICOP_COPY);
             else C3D_AlphaBlend(GPU_BLEND_ADD,GPU_BLEND_ADD,GPU_SRC_ALPHA,GPU_ONE_MINUS_SRC_ALPHA,GPU_ONE,GPU_ZERO);
         }
-        C3D_TexBind(0,diffuse);C3D_TexBind(1,&world.textures[b.light?b.light:1]);
-        C3D_DrawArrays(GPU_TRIANGLES,at,b.count);
+        native_texture_bind(0,diffuse);native_texture_bind(1,&world.textures[b.light?b.light:1]);
+        // Neighbouring parts of one group go out together.
+        unsigned count=b.count;
+        for(const Batch *own=mesh->batches+i,*next=own+1;mesh->bounds && !solid_core && i+1<mesh->count &&
+            next->base==own->base && next->light==own->light && next->prop==own->prop &&
+            (!mesh->starts || !((mesh->starts[i+1]^mesh->starts[i])&INDEXED)) &&
+            !outside_view(mesh->bounds+i+1,transform<0?planes:moved_planes);next++){count+=next->count;start+=next->count;i++;}
+        keep_pixels();draw_mesh_batch(mesh,first_part,at,count);
     }
     if(cull_back)C3D_CullFace(GPU_CULL_NONE);
     if(alpha!=-1)C3D_AlphaTest(true,GPU_GREATER,63);
@@ -1422,15 +1712,15 @@ void campaign_draw_camera_overlay(int loc,const C3D_Mtx *view){
     C3D_SetBufInfo((C3D_BufInfo*)&mesh->binding);
     unsigned start=0;
     for(unsigned i=0;i<mesh->count;i++){
-        const Batch *b=mesh->batches+i;unsigned at=start;start+=b->count;
+        const Batch *b=mesh->batches+i;unsigned at=mesh->starts?mesh->starts[i]:start;start+=b->count;
         if(b->prop<0 || campaign_props[b->prop].hidden || !director_camera_overlay(b->prop))continue;
         const CampaignProp *prop=campaign_props+b->prop;
         C3D_Mtx placed=root;
         if(prop->moved){C3D_Mtx m;matrix(&m,prop->matrix);Mtx_Multiply(&placed,&root,&m);}
         C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,loc,&placed);
         unsigned light=b->light&TEXTURE_INDEX;
-        C3D_TexBind(0,world.textures+(b->base&TEXTURE_INDEX));C3D_TexBind(1,world.textures+(light?light:1));
-        C3D_DrawArrays(GPU_TRIANGLES,at,b->count);
+        native_texture_bind(0,world.textures+(b->base&TEXTURE_INDEX));native_texture_bind(1,world.textures+(light?light:1));
+        draw_mesh_batch(mesh,i,at,b->count);
     }
     C3D_AlphaBlend(GPU_BLEND_ADD,GPU_BLEND_ADD,GPU_ONE,GPU_ZERO,GPU_ONE,GPU_ZERO);
     C3D_AlphaTest(true,GPU_GREATER,63);
@@ -1440,9 +1730,9 @@ void campaign_draw_camera_overlay(int loc,const C3D_Mtx *view){
 static void draw_room(const StageRoom *room,int loc,const C3D_Mtx *view,unsigned mode,const ScreenRect *rect){
     draw_layer(&room->geometry,loc,view,mode,rect,NULL);
     for(const GuestMesh *g=room->guests;g;g=g->next){
-        if(!g->props.count)continue;
+        if(!g->inside.count)continue;
         C3D_Mtx placed;Mtx_Multiply(&placed,view,&g->placement);
-        draw_layer(&world.rooms[g->owner].geometry,loc,&placed,mode,rect,&g->props);
+        draw_layer(&world.rooms[g->owner].geometry,loc,&placed,mode,rect,&g->inside);
     }
 }
 void campaign_queue_translucent(int loc,const C3D_Mtx *view,const bool *enabled){
@@ -1452,7 +1742,7 @@ void campaign_queue_translucent(int loc,const C3D_Mtx *view,const bool *enabled)
             const PortalView *v=world.views+i;const StageRoom *r=world.rooms+v->room;
             if(!eye_views[v->tag] || !campaign_view_enabled(i,enabled))continue;
             bool any=r->geometry.modes&(1u<<mode);
-            for(GuestMesh *g=r->guests;!any && g;g=g->next)any=g->props.count && (world.rooms[g->owner].geometry.modes&(1u<<mode));
+            for(GuestMesh *g=r->guests;!any && g;g=g->next)any=g->inside.count && (world.rooms[g->owner].geometry.modes&(1u<<mode));
             if(!any)continue;
             if(mode==3 && !(world.beacon_color=particles_police_color(v->room)))continue;
             world.blend_view=i;
@@ -1503,7 +1793,7 @@ static bool portal_mask(const StageRoom *room,const Aperture *a,int loc,const C3
                                           fmaxf(parent->b,box.b-.005f),fminf(parent->t,box.t+.005f)};
     if(clip->l>clip->r || clip->b>clip->t)return false;
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,loc,view);C3D_SetBufInfo((C3D_BufInfo*)&room->masks.binding);
-    C3D_TexBind(0,world.textures);C3D_TexBind(1,world.textures);
+    native_texture_bind(0,world.textures);native_texture_bind(1,world.textures);
     C3D_StencilTest(true,parent_mask?GPU_EQUAL:GPU_ALWAYS,tag,parent_mask,parent_mask?0xf0:0xff);
     C3D_StencilOp(GPU_STENCIL_KEEP,GPU_STENCIL_KEEP,GPU_STENCIL_REPLACE);
     // Keep the mask on the correct side of quantization for each eye.
@@ -1518,7 +1808,21 @@ static bool portal_mask(const StageRoom *room,const Aperture *a,int loc,const C3
     C3D_StencilTest(true,GPU_EQUAL,tag,0xff,0);C3D_StencilOp(GPU_STENCIL_KEEP,GPU_STENCIL_KEEP,GPU_STENCIL_KEEP);
     C3D_DepthTest(true,world_compare(),GPU_WRITE_ALL);return true;
 }
+// The stencil rejects a pixel only after its textures were read. Cut to the
+// rectangle around the opening first, which costs nothing.
+static void scissor_to(const ScreenRect *r){
+    const float width=target_width,height=400,w=width*.5f,h=height*.5f;
+    float left=floorf((r->l+1)*w)-1,right=ceilf((r->r+1)*w)+1,low=floorf((r->b+1)*h)-1,high=ceilf((r->t+1)*h)+1;
+    const float bar=roundf((open_view.l+1)*w);
+    left=fminf(fmaxf(left,bar),width-bar-1);right=fmaxf(fminf(right,width-bar),left+1);
+    low=fminf(fmaxf(low,0),height-1);high=fmaxf(fminf(high,height),low+1);
+    C3D_SetScissor(GPU_SCISSOR_NORMAL,(u32)left,(u32)low,(u32)right,(u32)high);
+}
+static void scissor_open(void){
+    if(open_view.l>-1)scissor_to(&open_view);else C3D_SetScissor(GPU_SCISSOR_DISABLE,0,0,0,0);
+}
 void campaign_draw(int loc,const C3D_Mtx *view,const C3D_Mtx *sky,const bool *enabled) {
+    scissor_open();
     C3D_StencilTest(false,GPU_ALWAYS,0,255,0);
     C3D_StencilOp(GPU_STENCIL_KEEP,GPU_STENCIL_KEEP,GPU_STENCIL_KEEP);
     C3D_DepthMap(true,-1,0);
@@ -1526,25 +1830,26 @@ void campaign_draw(int loc,const C3D_Mtx *view,const C3D_Mtx *sky,const bool *en
     if(world.sky.count){
         // KF2 orders the opaque sky before its skyline silhouettes. Preserve their filtered edges.
         C3D_DepthTest(false,GPU_ALWAYS,GPU_WRITE_COLOR);
-        draw_layer(&world.sky,loc,sky,0,&full_view,NULL);
+        draw_layer(&world.sky,loc,sky,0,&open_view,NULL);
         C3D_AlphaBlend(GPU_BLEND_ADD,GPU_BLEND_ADD,GPU_ONE,GPU_ZERO,GPU_ONE,GPU_ZERO);
     }
     // The worldsphere retains its original projection, fog and draw order.
     if(world_depth.linear_fog)C3D_FogLutBind(world_depth.linear_fog);
     world_map(0);
-    memset(eye_views,0,sizeof eye_views);eye_views[0]=true;eye_rects[0]=full_view;
+    memset(eye_views,0,sizeof eye_views);eye_views[0]=true;eye_rects[0]=open_view;
     StageRoom *current=world.rooms+world.views[0].room;
     C3D_Mtx root;Mtx_Multiply(&root,view,&world.views[0].inverse);view=&root;
     C3D_Mtx inverse=root;Mtx_Inverse(&inverse);
     C3D_FVec origin=Mtx_MultiplyFVec4(&inverse,FVec4_New(0,0,1,0));
     Point eye={origin.x/origin.w,origin.y/origin.w,origin.z/origin.w};
-    C3D_DepthTest(true,world_compare(),GPU_WRITE_ALL);draw_room(current,loc,view,0,&full_view);
+    C3D_DepthTest(true,world_compare(),GPU_WRITE_ALL);draw_room(current,loc,view,0,&open_view);
     for(unsigned i=0;i<current->info.exits;i++){
         const Aperture *a=current->openings+i;unsigned tag=i+1;ScreenRect first;
-        if((enabled && !enabled[a->exit.id]) || !portal_mask(current,a,loc,view,eye,tag,0,&full_view,&first))continue;
+        if((enabled && !enabled[a->exit.id]) || !portal_mask(current,a,loc,view,eye,tag,0,&open_view,&first))continue;
         eye_views[tag]=true;eye_rects[tag]=first;
         C3D_Mtx parent;Mtx_Multiply(&parent,view,&a->inverse);
         Point next_eye=apply(a->exit.transform,eye);
+        scissor_to(&first);
         StageRoom *next=world.rooms+a->exit.room;draw_room(next,loc,&parent,0,&first);
         for(unsigned j=0;j<next->info.exits;j++){
             const Aperture *b=next->openings+j;
@@ -1553,10 +1858,13 @@ void campaign_draw(int loc,const C3D_Mtx *view,const C3D_Mtx *sky,const bool *en
             if(!portal_mask(next,b,loc,&parent,next_eye,tag|((j+1)<<4),15,&first,&second))continue;
             unsigned child_tag=tag|((j+1)<<4);eye_views[child_tag]=true;eye_rects[child_tag]=second;
             C3D_Mtx child;Mtx_Multiply(&child,&parent,&b->inverse);
+            scissor_to(&second);
             draw_room(world.rooms+b->exit.room,loc,&child,0,&second);
+            scissor_to(&first);
         }
+        scissor_open();
     }
-    C3D_StencilTest(false,GPU_ALWAYS,0,0xff,0xff);
+    keep_pixels();C3D_StencilTest(false,GPU_ALWAYS,0,0xff,0xff);
 }
 Point campaign_from_room_neighbour(unsigned room,unsigned slot,Point position){
     C3D_FVec p=Mtx_MultiplyFVecH(&world.rooms[room].openings[slot].inverse,FVec3_New(position.x,position.y,position.z));
@@ -1735,24 +2043,35 @@ static bool ray_solids(const StageRoom *r,const PropSet *guests,Point start,Poin
         if(emitter!=DIRECTOR_NONE && g->prop>=0 && director_emitter_prop(emitter,g->prop))continue;
         const CampaignProp *p=g->prop<0?NULL:campaign_props+g->prop;
         if(p && (!(prop_channels(p)&mask) || !solid_overlaps(g,lo,hi)))continue;
+        // For a moved prop, take the box of the ray to its authored place once,
+        // slightly enlarged, instead of moving every face to the ray.
+        Point low=lo,high=hi;
+        if(p && p->moved){
+            C3D_Mtx back;matrix(&back,p->matrix);
+            if(fabsf(Mtx_Inverse(&back))<.0001f)continue; // Scaled away: nothing to hit.
+            C3D_FVec middle=Mtx_MultiplyFVecH(&back,FVec3_New((lo.x+hi.x)*.5f,(lo.y+hi.y)*.5f,(lo.z+hi.z)*.5f));
+            float size[3];
+            for(unsigned k=0;k<3;k++)size[k]=.002f+.5f*(fabsf(back.r[k].x)*(hi.x-lo.x)+fabsf(back.r[k].y)*(hi.y-lo.y)+fabsf(back.r[k].z)*(hi.z-lo.z));
+            low=(Point){middle.x-size[0],middle.y-size[1],middle.z-size[2]};
+            high=(Point){middle.x+size[0],middle.y+size[1],middle.z+size[2]};
+        }
         for(unsigned first=0;first<g->count;){
             unsigned face=g->first+first,n=16-face%16;
             if(n>g->count-first)n=g->count-first;
             const Triangle *t=g->original+first;first+=n;
             const SceneBounds *b=r->blocks+face/16;
-            if(!p || !p->moved){
-                if(hi.x<b->low.x || lo.x>b->high.x || hi.y<b->low.y || lo.y>b->high.y || hi.z<b->low.z || lo.z>b->high.z)continue;
-            }else if(g->count>16){
-                // Remote actors on a moving train probe the floor every tick.
-                // Transform the original block box before its triangles. The
-                // first and last blocks may also contain neighbouring solids,
-                // which only makes these bounds more conservative.
-                Point lower={lo.x-.001f,lo.y-.001f,lo.z-.001f},upper={hi.x+.001f,hi.y+.001f,hi.z+.001f};
-                if(!bounds_overlap(b->low,b->high,p->matrix,lower,upper))continue;
-            }
+            // Remote actors on a moving train probe the floor every tick. The
+            // first and last blocks may also contain neighbouring solids, which
+            // only makes these bounds more conservative.
+            if(high.x<b->low.x || low.x>b->high.x || high.y<b->low.y || low.y>b->high.y || high.z<b->low.z || low.z>b->high.z)continue;
             for(unsigned k=0;k<n;k++){
                 if(!((r->materials[face+k]>>4)&mask))continue;
-                Triangle v=t[k];
+                const Triangle *u=t+k;
+                if(p && p->moved &&
+                   ((low.x>u->a.x && low.x>u->b.x && low.x>u->c.x) || (high.x<u->a.x && high.x<u->b.x && high.x<u->c.x) ||
+                    (low.y>u->a.y && low.y>u->b.y && low.y>u->c.y) || (high.y<u->a.y && high.y<u->b.y && high.y<u->c.y) ||
+                    (low.z>u->a.z && low.z>u->b.z && low.z>u->c.z) || (high.z<u->a.z && high.z<u->b.z && high.z<u->c.z)))continue;
+                Triangle v=*u;
                 if(p && p->moved){v.a=apply(p->matrix,v.a);v.b=apply(p->matrix,v.b);v.c=apply(p->matrix,v.c);}
                 float distance=limit;Point candidate;
                 if(!scene_triangle(&v,start,dir,&distance,&candidate))continue;

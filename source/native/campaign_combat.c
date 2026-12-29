@@ -590,6 +590,9 @@ static bool launch_projectile(const char *name,unsigned owner,unsigned room,Poin
     return false;
 }
 bool combat_has_weapon_drops(void){return contacts!=NULL;}
+void combat_visit_drops(void (*visit)(const char *weapon)){
+    for(unsigned i=0;contacts && i<drop_count;i++)if(contacts[drops[i].type].on_death)visit(types[drops[i].type].drop);
+}
 bool combat_drop_on_death(unsigned owner,const char *weapon,Point origin,Point forward){
     if(!contacts || owner>=director.count)return false;
     EntityState *e=director.state+owner;

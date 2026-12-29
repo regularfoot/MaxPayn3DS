@@ -19,6 +19,8 @@ bool actor_campaign_moves(void);
 float actor_duration(Clip clip);
 float actor_equipped_duration(const Animation *a,Clip clip);
 void actor_preload(const char *name);
+// Where the body is in its own space, for leaving it out of a view.
+bool actor_bounds(unsigned instance,Point *low,Point *high);
 bool actor_warm_nearby(const char *skin,bool face,unsigned *budget);
 bool actor_cast(unsigned count,const char *const *skins,const unsigned *entities);
 bool actor_enemies(unsigned count);
@@ -40,7 +42,15 @@ void actor_copy_motion(unsigned to,unsigned from);
 void actor_action(Animation *anim, Clip action);
 typedef struct { Point ambient,diffuse,direction; } ActorLight;
 void actor_set_light(unsigned slot,ActorLight light);
+// True when actor_prepare never writes vertices that the GPU may be reading.
+bool actor_double_buffered(void);
 void actor_prepare(const Animation *anim,float pitch,unsigned instance,bool embedded_weapon,uint64_t now);
+// Call before the GPU gets the frame. Until then the vertices may be incomplete.
+void actor_finish(void);
+// Runs work on the second core, before the bodies queued later. False without one.
+bool actor_queue(void (*work)(void));
+// Whether the system granted the core that shares the skinning.
+bool actor_second_core(void);
 bool actor_face(unsigned instance,const char *skin,unsigned variant);
 Point actor_center(void);
 float actor_camera_offset(const Animation *anim);
@@ -49,6 +59,8 @@ float actor_camera_offset(const Animation *anim);
 void actor_draw(const Animation *anim,unsigned instance,bool unarmed,const C3D_Mtx *transform,unsigned portal,bool tint);
 #endif
 Point actor_attachment(const Player *p,const Animation *a,bool hand);
+// Middle of the head as last posed for drawing.
+bool actor_head(unsigned slot,const Player *p,Point *head);
 bool actor_projectile_frame(const Player *p,const Animation *a,const char *name,Point *origin,Point axes[3]);
 bool actor_emitter_frame(unsigned slot,unsigned owner,const char *name,Point *origin,Point *forward,Point *up);
 Point actor_muzzle(const Player *p, const Animation *anim);

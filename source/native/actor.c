@@ -15,6 +15,7 @@
 
 enum { MAX_BONES=40, MAX_MATERIALS=12 };
 typedef struct { Point rest; uint8_t joint[3], count; float weight[3]; } SkinPoint;
+#include "mesh_order.h"
 typedef struct { uint32_t point; float u,v; } Corner;
 static float bone_pivot[MAX_BONES][3];
 static unsigned gun_bone;
@@ -33,6 +34,9 @@ typedef struct {
     Clip gait,action;Weapon weapon;uint16_t scripted;bool embedded_weapon;
     Matrix hand,left_hand;
     ActorLight light;
+    // Extent of the skinned vertices, and that of the frame before: the draw
+    // commands are recorded while the other core still works on this one.
+    Point low,high,drawn_low,drawn_high;bool measured,bounded;
 } PoseStamp;
 static u64 next_skin_id;
 typedef struct {
@@ -54,9 +58,28 @@ typedef struct {
 static bool dynamic_lighting;
 static Rig max_rig,enemy_rig,cast_rigs[CAST_SLOTS];
 static char cast_names[CAST_SLOTS][64];
-typedef struct {Rig *rig;DrawVertex *vertices;unsigned capacity,entity;C3D_BufInfo binding;PoseStamp stamp;} Instance;
+typedef struct {Rig *rig;DrawVertex *vertices;unsigned capacity,entity;C3D_BufInfo binding;PoseStamp stamp;
+    // The page the GPU is not reading (see vertex_pages.h), and whose texture
+    // coordinates each page holds: [0] for vertices, [1] for spare.
+    DrawVertex *spare;C3D_BufInfo spare_binding;const Rig *layout[2];
+} Instance;
 static Instance cast_instances[CAST_SLOTS];
 static unsigned active_cast;
+static DrawVertex *player_spare;static C3D_BufInfo player_spare_binding;
+static DrawVertex *spare_page(unsigned corners,C3D_BufInfo *binding){
+    // A second page is only worth it while streaming keeps plenty of room.
+    size_t bytes=corners*sizeof(DrawVertex);
+    if(linearSpaceFree()<bytes+(1u<<20))return NULL;
+    DrawVertex *v=linearAlloc(bytes);if(!v)return NULL;
+    BufInfo_Init(binding);
+    if(BufInfo_Add(binding,v,sizeof(*v),3,0x210)<0){linearFree(v);return NULL;}
+    return v;
+}
+bool actor_double_buffered(void){
+    if(!player_spare)return false;
+    for(unsigned i=0;i<active_cast;i++)if(!cast_instances[i].spare)return false;
+    return true;
+}
 static struct {unsigned bone;Point position;} torso;
 static uint8_t face_variant[CAST_SLOTS+1];
 static uint8_t upper[MAX_BONES];
@@ -243,6 +266,8 @@ static bool read_actor(FILE *f,Rig *r,bool enemy) {
     for (unsigned i=0;i<r->texture_count;i++) {
         if (fread(&r->counts[i],4,1,f)!=1 || r->counts[i]%3 || r->counts[i]>r->mesh.indices-offset ||
             fread(r->indices+offset,2,r->counts[i],f)!=r->counts[i]) return false;
+        // Hair and other soft edges are blended in their authored order.
+        if(r->textures[i].fmt!=GPU_RGBA4 && r->textures[i].fmt!=GPU_RGBA8)mesh_order(r->indices+offset,r->counts[i]);
         offset+=r->counts[i];
     }
     if (offset!=r->mesh.indices) return false;
@@ -271,6 +296,12 @@ static bool prepare_buffers(Rig *r,unsigned count) {
     return true;
 }
 
+static bool prepare_player(void){
+    if(!prepare_buffers(&max_rig,1))return false;
+    if(!player_spare && (player_spare=spare_page(max_rig.mesh.corners,&player_spare_binding)))
+        memcpy(player_spare,max_rig.buffer[0],max_rig.mesh.corners*sizeof *player_spare);
+    return true;
+}
 static void close_rig(Rig *r) {
     for(unsigned i=0;i<3;i++)if(r->face_mask&(1u<<i))C3D_TexDelete(r->faces+i);
     for (unsigned i=0;i<r->texture_count;i++) if(r->owned_textures&(1u<<i)) C3D_TexDelete(&r->textures[i]);
@@ -279,6 +310,8 @@ static void close_rig(Rig *r) {
     free(r->skin);free(r->posed);free(r->normal);free(r->colors);free(r->corners);
     memset(r,0,sizeof(*r));
 }
+static void open_skinner(void);
+static void close_skinner(void);
 static bool load_rig(Rig *r,const char *path,bool enemy) {
     FILE *f=fopen(path,"rb");
     if (!f) return false;
@@ -288,7 +321,7 @@ static bool load_rig(Rig *r,const char *path,bool enemy) {
     return ok;
 }
 bool actor_load(bool young,bool actor_lights) {
-    dynamic_lighting=actor_lights;
+    dynamic_lighting=actor_lights;open_skinner();
     FILE *rig=fopen("romfs:/aim.bind","rb");
     if(!rig)return false;
     bool ok=fread(arms,sizeof arms,1,rig)==1;
@@ -298,7 +331,7 @@ bool actor_load(bool young,bool actor_lights) {
     fclose(rig);
     for(unsigned i=0;i<2;i++)if(arms[i].shoulder>=n || arms[i].hand>=n)ok=false;
     for(unsigned i=0;ok && i<n;i++)if(groups[i]>2)ok=false;
-    return ok && load_rig(&max_rig,young?"romfs:/young.actor":"romfs:/max.actor",false) && max_rig.mesh.bones==n && prepare_buffers(&max_rig,1);
+    return ok && load_rig(&max_rig,young?"romfs:/young.actor":"romfs:/max.actor",false) && max_rig.mesh.bones==n && prepare_player();
 }
 bool actor_rifle(void) {
     if (clips[RIFLE_IDLE].keys) return true;
@@ -381,8 +414,12 @@ static Rig *cast_rig(const char *name){
     if(!ok){close_rig(r);return NULL;}
     strcpy(cast_names[empty],name);return r;
 }
+static bool load_faces(Rig *r,const char *skin,bool grin);
 void actor_preload(const char *name){
-    if(linearSpaceFree()>3*1024*1024)cast_rig(name);
+    if(linearSpaceFree()<=3*1024*1024)return;
+    Rig *r=cast_rig(name);
+    // The first shout and the first death would otherwise wait for the SD card.
+    for(unsigned grin=0;r && grin<2 && linearSpaceFree()>3*1024*1024;grin++)load_faces(r,name,grin);
 }
 bool actor_cast(unsigned count,const char *const *names,const unsigned *entities) {
     if(count>CAST_SLOTS)return false;
@@ -417,6 +454,7 @@ bool actor_cast(unsigned count,const char *const *names,const unsigned *entities
         if(j<count)continue;
         if(!waited){if(C3D_FrameBegin(0))C3D_FrameEnd(0);waited=true;}
         for(j=0;j<CAST_SLOTS;j++)if(cast_instances[j].rig==cast_rigs+i)cast_instances[j].rig=NULL;
+        for(j=0;j<CAST_SLOTS;j++)for(unsigned k=0;k<2;k++)if(cast_instances[j].layout[k]==cast_rigs+i)cast_instances[j].layout[k]=NULL;
         close_rig(cast_rigs+i);cast_names[i][0]=0;empty++;
     }
     active_cast=count;
@@ -428,12 +466,15 @@ bool actor_cast(unsigned count,const char *const *names,const unsigned *entities
             if(instance->vertices){
                 if(!waited){if(C3D_FrameBegin(0))C3D_FrameEnd(0);waited=true;}
                 linearFree(instance->vertices);
+                if(instance->spare)linearFree(instance->spare);
             }
+            instance->spare=NULL;instance->layout[0]=instance->layout[1]=NULL;
             instance->capacity=0;instance->vertices=native_asset_alloc(r->mesh.corners*sizeof(DrawVertex));
             if(!instance->vertices)return false;
             instance->capacity=r->mesh.corners;
             BufInfo_Init(&instance->binding);
             if(BufInfo_Add(&instance->binding,instance->vertices,sizeof(DrawVertex),3,0x210)<0)return false;
+            instance->spare=spare_page(instance->capacity,&instance->spare_binding);
         }
         if(instance->entity!=entities[i])instance->stamp.tick=0;
         instance->entity=entities[i];
@@ -444,6 +485,7 @@ bool actor_cast(unsigned count,const char *const *names,const unsigned *entities
 }
 void actor_leave_enemies(void) { close_rig(&enemy_rig); }
 void actor_close(void) {
+    close_skinner();
     memset(face_variant,0,sizeof face_variant);
     memset(pose_blends,0,sizeof pose_blends);
     has_hierarchy=false;exchange_from=0;memset(&outgoing_frames,0,sizeof outgoing_frames);
@@ -454,9 +496,11 @@ void actor_close(void) {
     for(unsigned i=0;i<CAST_SLOTS;i++){
         close_rig(cast_rigs+i);cast_names[i][0]=0;
         if(cast_instances[i].vertices)linearFree(cast_instances[i].vertices);
+        if(cast_instances[i].spare)linearFree(cast_instances[i].spare);
         cast_instances[i]=(Instance){0};
     }
     active_cast=0;
+    if(player_spare){linearFree(player_spare);player_spare=NULL;}
     close_rig(&max_rig);
     for (unsigned i=0;i<CLIP_COUNT;i++) { free(clips[i].keys);clips[i]=(Palette){0}; }
 }
@@ -849,6 +893,15 @@ bool actor_emitter_frame(unsigned slot,unsigned owner,const char *name,Point *or
     *up=(Point){frame.row[0][1],frame.row[1][1],frame.row[2][1]};
     return true;
 }
+bool actor_head(unsigned slot,const Player *p,Point *head){
+    int joint=attachment_joint("head");
+    if(slot>CAST_SLOTS || joint<0 || !pose_blends[slot].valid)return false;
+    Matrix frame=bone_compose_frame(pose_blends[slot].displayed+joint,bone_rest+joint);
+    float x=frame.row[0][3]+.08f*frame.row[0][1],y=frame.row[1][3]+.08f*frame.row[1][1],z=frame.row[2][3]+.08f*frame.row[2][1];
+    float c=cosf(p->yaw),s=sinf(p->yaw);
+    *head=(Point){p->position.x+c*x+s*z,p->position.y+y,p->position.z-s*x+c*z};
+    return true;
+}
 Point actor_hand_point(const Player *p,const Animation *a,bool left,Point offset) {
     Pose pose_data=pose(a,p->pitch);
     Matrix gun=animated_bone(&pose_data,max_rig.mesh.socket);
@@ -868,6 +921,146 @@ static inline unsigned channel(float ambient,float diffuse,float shade){
     float level=.5f*(ambient+diffuse*shade);
     return (unsigned)(level<255.f?level:255.f);
 }
+typedef struct {
+    void (*work)(void); // Anything else than a body.
+    const Rig *rig;const Matrix *palette;const ActorLight *light;DrawVertex *buffer;unsigned weapon;bool embedded_weapon;PoseStamp *stamp;
+} SkinJob;
+static void skin(const SkinJob *job,Point *posed,uint32_t *colors){
+    const Rig *r=job->rig;const Matrix *palette=job->palette;const ActorLight *light=job->light;DrawVertex *buffer=job->buffer;
+    Point incoming[MAX_BONES];
+    // A soft transition at grazing angles without lifting unlit surfaces
+    // or changing the colour/strength of the authored key light->
+    if(dynamic_lighting)for(unsigned j=0;j<r->mesh.bones;j++){
+        const Matrix *m=palette+j;Point d=light->direction;
+        incoming[j]=(Point){m->row[0][0]*d.x+m->row[1][0]*d.y+m->row[2][0]*d.z,
+                            m->row[0][1]*d.x+m->row[1][1]*d.y+m->row[2][1]*d.z,
+                            m->row[0][2]*d.x+m->row[1][2]*d.y+m->row[2][2]*d.z};
+    }
+    Point low={INFINITY,INFINITY,INFINITY},high={-INFINITY,-INFINITY,-INFINITY};
+    // The packed mesh stores the body first and one contiguous range per weapon.
+    unsigned body_and_gun[]={0,job->weapon+1};
+    for (unsigned range=0;range<1u+job->embedded_weapon;range++) {
+        unsigned part=body_and_gun[range];
+        unsigned first_point=part?r->ends[part-1].points:0;
+        unsigned first_corner=part?r->ends[part-1].corners:0;
+        for (unsigned i=first_point;i<r->ends[part].points;i++) {
+            const SkinPoint *v=&r->skin[i];
+            Point sum;
+            if(v->count==1)sum=transform(&palette[v->joint[0]],v->rest);
+            else {
+                sum=(Point){0};
+                for (unsigned j=0;j<v->count;j++) {
+                    Point q=transform(&palette[v->joint[j]],v->rest);
+                    float w=v->weight[j];
+                    sum.x+=q.x*w;sum.y+=q.y*w;sum.z+=q.z*w;
+                }
+            }
+            posed[i]=sum;
+            if(sum.x<low.x)low.x=sum.x;
+            if(sum.y<low.y)low.y=sum.y;
+            if(sum.z<low.z)low.z=sum.z;
+            if(sum.x>high.x)high.x=sum.x;
+            if(sum.y>high.y)high.y=sum.y;
+            if(sum.z>high.z)high.z=sum.z;
+            if(!dynamic_lighting)continue;
+            Point n=r->normal[i];float dot=0;
+            for(unsigned j=0;j<v->count;j++){
+                Point d=incoming[v->joint[j]];dot+=v->weight[j]*(n.x*d.x+n.y*d.y+n.z*d.z);
+            }
+            // Keep the same saturation while avoiding libm calls for each skin point.
+            float shade=(dot+.2f)/1.2f;
+            if(shade>-.2f && shade<.2f)shade=1.25f*(shade+.2f)*(shade+.2f);
+            shade=shade>0?(shade<1?shade:1):0;
+            colors[i]=0xff000000 | channel(light->ambient.x,light->diffuse.x,shade) |
+                (channel(light->ambient.y,light->diffuse.y,shade)<<8) | (channel(light->ambient.z,light->diffuse.z,shade)<<16);
+        }
+        for(unsigned i=first_corner;i<r->ends[part].corners;i++){
+            unsigned point=r->corners[i].point;buffer[i].pos=posed[point];
+            if(dynamic_lighting)memcpy(buffer[i].color,colors+point,4);
+        }
+    }
+    job->stamp->low=low;job->stamp->high=high;job->stamp->measured=true;
+}
+bool actor_bounds(unsigned instance,Point *low,Point *high){
+    if(!instance || instance>active_cast)return false;
+    const PoseStamp *s=&cast_instances[instance-1].stamp;
+    *low=s->drawn_low;*high=s->drawn_high;return s->bounded;
+}
+static void flush_skin(const SkinJob *job){
+    GSPGPU_FlushDataCache(job->buffer,job->rig->ends[job->embedded_weapon?job->weapon+1:0].corners*sizeof(DrawVertex));
+}
+// Skinning is the largest part of a frame with several characters. A New 3DS
+// has a third core for it: this one evaluates the poses, queues the bodies and
+// goes on with the draw commands, which only refer to the vertices. Then both
+// work through what is left until actor_finish() returns.
+static struct {
+    Thread thread;LightLock lock;LightEvent wake,idle;
+    SkinJob jobs[CAST_SLOTS+3];unsigned count,taken;
+    Point *posed;uint32_t *colors;unsigned points; // The worker's own scratch.
+    unsigned fpscr;bool stop;
+} skinner;
+static const SkinJob *next_skin_job(bool worker){
+    LightLock_Lock(&skinner.lock);
+    const SkinJob *job=skinner.taken<skinner.count?skinner.jobs+skinner.taken++:NULL;
+    if(worker){if(job)LightEvent_Clear(&skinner.idle);else LightEvent_Signal(&skinner.idle);}
+    LightLock_Unlock(&skinner.lock);
+    return job;
+}
+static void skin_worker(void *arg){
+    (void)arg;__builtin_arm_set_fpscr(skinner.fpscr);
+    for(;;){
+        LightEvent_Wait(&skinner.wake);
+        if(skinner.stop)return;
+        for(const SkinJob *job;(job=next_skin_job(true));){
+            if(job->work)job->work();else skin(job,skinner.posed,skinner.colors);
+        }
+    }
+}
+static void close_skinner(void){
+    if(skinner.thread){
+        skinner.stop=true;LightEvent_Signal(&skinner.wake);
+        threadJoin(skinner.thread,UINT64_MAX);threadFree(skinner.thread);
+    }
+    free(skinner.posed);free(skinner.colors);memset(&skinner,0,sizeof skinner);
+}
+static void open_skinner(void){
+    bool enhanced=false;APT_CheckNew3DS(&enhanced);
+    if(!enhanced || skinner.thread)return;
+    LightLock_Init(&skinner.lock);LightEvent_Init(&skinner.wake,RESET_ONESHOT);LightEvent_Init(&skinner.idle,RESET_STICKY);
+    LightEvent_Signal(&skinner.idle);skinner.fpscr=__builtin_arm_get_fpscr();
+    // Without the core, or the right to use it, everything stays on this one.
+    skinner.thread=threadCreate(skin_worker,NULL,16*1024,0x30,2,false);
+}
+bool actor_second_core(void){return skinner.thread!=NULL;}
+static void push_job(const SkinJob *job){
+    LightLock_Lock(&skinner.lock);skinner.jobs[skinner.count++]=*job;LightLock_Unlock(&skinner.lock);
+    LightEvent_Signal(&skinner.wake);
+}
+bool actor_queue(void (*work)(void)){
+    if(!skinner.thread || skinner.count==sizeof skinner.jobs/sizeof *skinner.jobs)return false;
+    push_job(&(SkinJob){.work=work});return true;
+}
+static bool queue_skin(const SkinJob *job){
+    if(!skinner.thread || skinner.count==sizeof skinner.jobs/sizeof *skinner.jobs)return false;
+    unsigned points=job->rig->mesh.points;
+    if(skinner.points<points){
+        for(unsigned i=0;i<skinner.count;i++)if(!skinner.jobs[i].work)return false; // The worker may be using the scratch.
+        free(skinner.posed);free(skinner.colors);
+        skinner.posed=malloc(points*sizeof *skinner.posed);skinner.colors=malloc(points*sizeof *skinner.colors);
+        skinner.points=skinner.posed && skinner.colors?points:0;
+        if(!skinner.points)return false;
+    }
+    push_job(job);return true;
+}
+void actor_finish(void){
+    if(!skinner.count)return;
+    for(const SkinJob *job;(job=next_skin_job(false));){
+        if(job->work)job->work();else skin(job,job->rig->posed,job->rig->colors);
+    }
+    LightEvent_Wait(&skinner.idle);
+    for(unsigned i=0;i<skinner.count;i++)if(!skinner.jobs[i].work)flush_skin(skinner.jobs+i);
+    LightLock_Lock(&skinner.lock);skinner.count=skinner.taken=0;LightLock_Unlock(&skinner.lock);
+}
 void actor_prepare(const Animation *a,float pitch,unsigned instance,bool embedded_weapon,u64 now) {
     Instance *cast=instance && instance<=active_cast?cast_instances+instance-1:NULL;
     Rig *r=cast?cast->rig:instance?&enemy_rig:&max_rig;
@@ -876,12 +1069,11 @@ void actor_prepare(const Animation *a,float pitch,unsigned instance,bool embedde
     if (!dynamic_lighting && instance && stamp->tick && stamp->embedded_weapon==embedded_weapon &&
         stamp->gait==a->gait && stamp->action==a->action &&
         stamp->weapon==a->weapon && stamp->scripted==a->scripted && now-stamp->tick<SYSCLOCK_ARM11/32) return;
-    if(cast && !stamp->tick){
-        for(unsigned i=0;i<r->mesh.corners;i++){
-            cast->vertices[i].u=r->corners[i].u;cast->vertices[i].v=r->corners[i].v;
-            memset(cast->vertices[i].color,255,sizeof cast->vertices[i].color);
-        }
-    }
+    // Within one animation, a body seen a moment ago cannot have moved a limb far.
+    if(!stamp->tick)stamp->measured=false;
+    stamp->bounded=stamp->measured && now-stamp->tick<SYSCLOCK_ARM11/10 && stamp->gait==a->gait &&
+        stamp->action==a->action && stamp->scripted==a->scripted && stamp->weapon==a->weapon;
+    stamp->drawn_low=stamp->low;stamp->drawn_high=stamp->high;
     // The cast list and blend histories can be reordered independently.
     // Match the exact vertex buffer contents to the displayed palette before
     // reusing it. Always advance the animation and transition state first.
@@ -902,55 +1094,28 @@ void actor_prepare(const Animation *a,float pitch,unsigned instance,bool embedde
     stamp->light=light;
     memcpy(history->displayed,palette,bytes);
     history->valid=true;
+    if(cast && cast->spare){
+        DrawVertex *v=cast->vertices;cast->vertices=cast->spare;cast->spare=v;
+        C3D_BufInfo b=cast->binding;cast->binding=cast->spare_binding;cast->spare_binding=b;
+        const Rig *l=cast->layout[0];cast->layout[0]=cast->layout[1];cast->layout[1]=l;
+    }else if(r==&max_rig && player_spare){
+        DrawVertex *v=r->buffer[0];r->buffer[0]=player_spare;player_spare=v;
+        C3D_BufInfo b=r->binding[0];r->binding[0]=player_spare_binding;player_spare_binding=b;
+    }
+    if(cast && cast->layout[0]!=r){
+        for(unsigned i=0;i<r->mesh.corners;i++){
+            cast->vertices[i].u=r->corners[i].u;cast->vertices[i].v=r->corners[i].v;
+            memset(cast->vertices[i].color,255,sizeof cast->vertices[i].color);
+        }
+        cast->layout[0]=r;
+    }
     DrawVertex *buffer=cast?cast->vertices:r->buffer[slot];
     stamp->hand=palette[r->mesh.socket];
     stamp->left_hand=offhand_socket(palette+arms[1].hand,stamp->hand);
-    Point incoming[MAX_BONES];
-    // A soft transition at grazing angles without lifting unlit surfaces
-    // or changing the colour/strength of the authored key light.
-    if(dynamic_lighting)for(unsigned j=0;j<r->mesh.bones;j++){
-        const Matrix *m=palette+j;Point d=light.direction;
-        incoming[j]=(Point){m->row[0][0]*d.x+m->row[1][0]*d.y+m->row[2][0]*d.z,
-                            m->row[0][1]*d.x+m->row[1][1]*d.y+m->row[2][1]*d.z,
-                            m->row[0][2]*d.x+m->row[1][2]*d.y+m->row[2][2]*d.z};
-    }
-    // The packed mesh stores the body first and one contiguous range per weapon.
-    unsigned body_and_gun[]={0,a->weapon+1};
-    for (unsigned range=0;range<1u+embedded_weapon;range++) {
-        unsigned part=body_and_gun[range];
-        unsigned first_point=part?r->ends[part-1].points:0;
-        unsigned first_corner=part?r->ends[part-1].corners:0;
-        for (unsigned i=first_point;i<r->ends[part].points;i++) {
-            const SkinPoint *v=&r->skin[i];
-            Point sum;
-            if(v->count==1)sum=transform(&palette[v->joint[0]],v->rest);
-            else {
-                sum=(Point){0};
-                for (unsigned j=0;j<v->count;j++) {
-                    Point q=transform(&palette[v->joint[j]],v->rest);
-                    float w=v->weight[j];
-                    sum.x+=q.x*w;sum.y+=q.y*w;sum.z+=q.z*w;
-                }
-            }
-            r->posed[i]=sum;
-            if(!dynamic_lighting)continue;
-            Point n=r->normal[i];float dot=0;
-            for(unsigned j=0;j<v->count;j++){
-                Point d=incoming[v->joint[j]];dot+=v->weight[j]*(n.x*d.x+n.y*d.y+n.z*d.z);
-            }
-            // Keep the same saturation while avoiding libm calls for each skin point.
-            float shade=(dot+.2f)/1.2f;
-            if(shade>-.2f && shade<.2f)shade=1.25f*(shade+.2f)*(shade+.2f);
-            shade=shade>0?(shade<1?shade:1):0;
-            r->colors[i]=0xff000000 | channel(light.ambient.x,light.diffuse.x,shade) |
-                (channel(light.ambient.y,light.diffuse.y,shade)<<8) | (channel(light.ambient.z,light.diffuse.z,shade)<<16);
-        }
-        for(unsigned i=first_corner;i<r->ends[part].corners;i++){
-            unsigned point=r->corners[i].point;buffer[i].pos=r->posed[point];
-            if(dynamic_lighting)memcpy(buffer[i].color,r->colors+point,4);
-        }
-    }
-    GSPGPU_FlushDataCache(buffer,r->ends[embedded_weapon?a->weapon+1:0].corners*sizeof(*buffer));
+    SkinJob job={NULL,r,history->displayed,&stamp->light,buffer,a->weapon,embedded_weapon,stamp};
+    // Alone, the player is skinned at once: actor_center() reads the result.
+    if((cast || (!instance && skinner.count)) && queue_skin(&job))return;
+    skin(&job,r->posed,r->colors);flush_skin(&job);
 }
 static bool load_faces(Rig *r,const char *skin,bool grin){
     unsigned group=grin?4:3;
@@ -1016,7 +1181,7 @@ void actor_draw(const Animation *a,unsigned instance,bool unarmed,const C3D_Mtx 
                 }else soft|=1u<<i;
                 C3D_AlphaTest(true,GPU_EQUAL,255);
             }
-            C3D_TexBind(0,selected[i]);C3D_DrawElements(GPU_TRIANGLES,r->counts[i],C3D_UNSIGNED_SHORT,r->indices+first);
+            native_texture_bind(0,selected[i]);C3D_DrawElements(GPU_TRIANGLES,r->counts[i],C3D_UNSIGNED_SHORT,r->indices+first);
             if(alpha)C3D_AlphaTest(true,GPU_GREATER,63);
         }
         first+=r->counts[i];
@@ -1026,7 +1191,7 @@ void actor_draw(const Animation *a,unsigned instance,bool unarmed,const C3D_Mtx 
     C3D_AlphaBlend(GPU_BLEND_ADD,GPU_BLEND_ADD,GPU_SRC_ALPHA,GPU_ONE_MINUS_SRC_ALPHA,GPU_ONE,GPU_ZERO);
     first=0;
     for(unsigned i=0;i<r->texture_count;i++){
-        if(soft&(1u<<i)){C3D_TexBind(0,selected[i]);C3D_DrawElements(GPU_TRIANGLES,r->counts[i],C3D_UNSIGNED_SHORT,r->indices+first);}
+        if(soft&(1u<<i)){native_texture_bind(0,selected[i]);C3D_DrawElements(GPU_TRIANGLES,r->counts[i],C3D_UNSIGNED_SHORT,r->indices+first);}
         first+=r->counts[i];
     }
     C3D_AlphaBlend(GPU_BLEND_ADD,GPU_BLEND_ADD,GPU_ONE,GPU_ZERO,GPU_ONE,GPU_ZERO);

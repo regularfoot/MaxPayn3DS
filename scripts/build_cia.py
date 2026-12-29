@@ -44,6 +44,11 @@ def verify_package(result, home):
         f.seek(offset + 0x200 + 0x200 + 0x0f)  # NCCH header, SCI, ACI priority
         if f.read(1) != bytes([0x30]):
             raise ValueError('Invalid main thread priority in CIA (expected 48)')
+        # Kernel flags: bit 13 lets a New 3DS application start threads on core 2.
+        f.seek(offset + 0x200 + 0x200 + 0x170)
+        flags = [c for c in struct.unpack('<28I', f.read(112)) if c >> 23 == 0x1fe]
+        if len(flags) != 1 or not flags[0] & 0x2000:
+            raise ValueError('CIA may not use core 2')
         exefs = offset + 512 * struct.unpack_from('<I', ncch, 0x1a0)[0]
         f.seek(exefs)
         table = f.read(160)

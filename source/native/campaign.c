@@ -492,6 +492,7 @@ static bool local_cast(const Player *player,const Camera *camera,const Point *su
     campaign_update_moving_rooms();
     float slope=cast_slope(director.state[0].dead?1.f:presentation_value(presentation.fov));
     int8_t views[CAMPAIGN_VIEWS]={0};
+    static CastWindow windows[CAMPAIGN_VIEWS];
     float distance[CAST_SLOTS];const char *names[CAST_SLOTS];unsigned n=0;
     for(unsigned i=1;i<director.count;i++) {
         const EntityDef *def=director.def+i;const EntityState *e=director.state+i;
@@ -514,8 +515,8 @@ static bool local_cast(const Player *player,const Camera *camera,const Point *su
             // Skin its cast only on paths that can actually get a stencil.
             // Bodies straddling a doorway use the parent's stencil instead.
             if(portal && director.controls && !director.state[0].dead){
-                if(!views[portal])views[portal]=campaign_cast_view(portal,camera,slope)?1:-1;
-                if(views[portal]<0 && campaign_body_view(portal,e->position,body.crouched)==portal)continue;
+                if(!views[portal])views[portal]=campaign_cast_view(portal,camera,slope,windows+portal)?1:-1;
+                if((views[portal]<0 || !cast_in_window(windows+portal,depth,side,height)) && campaign_body_view(portal,e->position,body.crouched)==portal)continue;
             }
             float d=dx*dx+dy*dy+dz*dz;unsigned k=0;while(k<n && distance[k]<=d)k++;
             if(k>=CAST_SLOTS)continue;
@@ -1206,7 +1207,8 @@ static void retail_motion(unsigned slot,unsigned id,const Animation *a,const Pla
 }
 static const char *world_item(unsigned id,const char **category) {
     const EntityDef *def=director.def+id;const EntityState *actor=director.state+id;
-    if((!actor->enabled && !director_item_preview(id)) || campaign_first_view(actor->room)==255) return NULL;
+    // Rooms out of view first: the preview searches the whole map's scripts.
+    if(!(def->flags&6) || campaign_first_view(actor->room)==255 || (!actor->enabled && !director_item_preview(id))) return NULL;
     const char *name=director_text(def->model);
     if(def->flags&2) {*category="items";return name;}
     if((def->flags&4) && !strcmp(name,"rat")) {*category="cast";return name;}
@@ -1253,6 +1255,9 @@ static void preload_weapon_sounds(bool equipped_only){
         }
     }
 }
+static void preload_drop(const char *weapon){
+    if(director_has_text(weapon) && linearSpaceFree()>3*1024*1024)item_mesh_load("items",weapon);
+}
 static bool preload_stage_models(void){
     const char *const debris[]={"wood_crate","debris_wood_crate","debris_blue_sign"};
     for(unsigned i=0;i<3;i++)if(!item_mesh_load("debris",debris[i]))return false;
@@ -1282,6 +1287,7 @@ static bool preload_stage_models(void){
         }
         ui_loading_progress(91+7*i/director.count);
     }
+    combat_visit_drops(preload_drop);
     return true;
 }
 static const char *projectile_folder(const char *name,bool pickup){
@@ -1450,6 +1456,20 @@ static void draw_item(unsigned room,Point pos,float yaw,float roll,float spin,co
         else item_mesh_draw(category,name,uniform,&model);
     }
 }
+// Finding them means going through the whole map. Both eyes show the same ones.
+typedef struct {uint16_t id;const char *category,*name;} ShownItem;
+static ShownItem shown_items[128];
+static unsigned shown_count;
+static bool shown_all; // False if some did not fit: search again for every eye.
+static void find_shown_items(void){
+    shown_count=0;shown_all=true;
+    for(unsigned i=1;i<director.count;i++){
+        const char *category=NULL,*name=world_item(i,&category);
+        if(!name)continue;
+        if(shown_count==sizeof shown_items/sizeof *shown_items){shown_all=false;return;}
+        shown_items[shown_count++]=(ShownItem){i,category,name};
+    }
+}
 void campaign_draw_items(int uniform,const C3D_Mtx *combined) {
     for(unsigned i=0;i<sizeof casings/sizeof *casings;i++){
         const Casing *b=casings+i;
@@ -1457,8 +1477,9 @@ void campaign_draw_items(int uniform,const C3D_Mtx *combined) {
         if(b->life>0 && p->active)draw_item(p->room,p->position,0,p->resting?1.57f:b->life*b->spin,
             p->resting?0:b->life*6,"cases",case_events[b->gun].mesh,uniform,combined,NULL,NULL);
     }
-    for(unsigned i=1;i<director.count;i++) {
-        const char *category=NULL,*name=world_item(i,&category);
+    for(unsigned k=shown_all?0:1;k<(shown_all?shown_count:director.count);k++) {
+        unsigned i=shown_all?shown_items[k].id:k;
+        const char *category=shown_all?shown_items[k].category:NULL,*name=shown_all?shown_items[k].name:world_item(i,&category);
         if(!name)continue;
         const EntityState *e=director.state+i;
         Point pos,forward,up;director_pose(i,&pos,&forward,&up);
@@ -1502,6 +1523,7 @@ void campaign_draw_weapon(unsigned instance,const Animation *animation,int unifo
     }
 }
 void campaign_prepare_weapon_effects(unsigned visible,unsigned count){
+    find_shown_items();
     // Actor palettes have now been prepared for this frame. Both eyes share
     // one emission at the very same socket used to draw each weapon.
     for(unsigned instance=0;instance<=count;instance++){
@@ -1862,19 +1884,28 @@ static void simulate_actors(Player *p,float dt) {
     (void)p;
 }
 static bool hud_loading;
-static void hud(bool reloading) {
-    hud_loading=reloading;
-    char message[sizeof journal_state.caption]="";
+static struct {bool reloading,caption;char message[sizeof journal_state.caption],task[483];} hud_text;
+static void hud_draw(void);
+// Reads the texts. False: the caption alone is on the screen already.
+static bool hud_begin(bool reloading) {
+    hud_loading=hud_text.reloading=reloading;
+    char *message=hud_text.message;message[0]=0;
     if(journal_state.seconds>0 && (journal_state.always || ui_settings.tips))
-        localization_read(journal_state.caption,message,sizeof message);
-    bool caption=message[0]!=0;
+        localization_read(journal_state.caption,message,sizeof hud_text.message);
+    hud_text.caption=message[0]!=0;hud_dirty=false;
     if(presentation_value(presentation.visibility)<.5f && !director.state[0].dead) {
-        ui_caption(chapter,message);hud_dirty=false;return;
+        ui_caption(chapter,message);return false;
     }
+    objective_text(hud_text.task);
+    ui_begin_update();return true;
+}
+// Only composes the picture, so the second core can do it while the frame is
+// drawn: nothing it reads changes then.
+static void hud_draw(void) {
+    const char *message=hud_text.message,*task=hud_text.task;
+    bool caption=hud_text.caption,reloading=hud_text.reloading;
     int gun=inventory.equipped;
     Stock s=gun<0?(Stock){0}:inventory.stock[gun];
-    char task[483];objective_text(task);
-    ui_begin_update();
     ui_hud(chapter,director.state[0].dead?MP_TEXT("A   Продолжить","A   Continue"):caption?message:task,gun>=0?guns[gun].title:NULL,
            (unsigned)fmaxf(0,ceilf(director.state[0].hp*100/maximum_health())),inventory.pills,gun<0?-1:(int)guns[gun].pose,
            s.rounds,gun<0?0:ammo_pool(gun)->reserve,reloading,gun==SNIPER?inventory.zoom:0,gun>=0,0,0,caption && journal_state.always);
@@ -1886,8 +1917,9 @@ static void hud(bool reloading) {
         owned|=1u<<i;if(inventory.stock[i].rounds || !guns[i].capacity || spare_rounds(i))loaded|=1u<<i;
     }
     ui_weapon_palette(owned,loaded,inventory.equipped);
-    ui_end_update();
-    hud_dirty=false;
+}
+static void hud(bool reloading) {
+    if(hud_begin(reloading)){hud_draw();ui_end_update();}
 }
 enum { SAVE_TEXT_KEYS=13, SAVE_AIR_MOTION=14 };
 _Static_assert(offsetof(ActorExtra,jump)==32,"version 7 NPC state layout");
@@ -2283,8 +2315,8 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
     ui_loading_progress(90);
     if(!preload_stage_models() || !warm_entry_models())goto done;
     unsigned promoted=campaign_upgrade_graphics();
-    if(log_file)fprintf(log_file,"LOAD graphics auto extra_textures=%u linear_free=%lu vram_free=%lu\n",
-        promoted,(unsigned long)linearSpaceFree(),(unsigned long)vramSpaceFree());
+    if(log_file)fprintf(log_file,"LOAD graphics auto extra_textures=%u linear_free=%lu vram_free=%lu second_core=%d\n",
+        promoted,(unsigned long)linearSpaceFree(),(unsigned long)vramSpaceFree(),actor_second_core());
     // A worker needs its own stack. If the system cannot provide it, use
     // the verified manual write path for this map instead of aborting load.
     bool background_saves=async_save_open();
@@ -2961,10 +2993,15 @@ static bool run_map(const char *stage,UiChoice *next,char following[64],const Sa
             char name[64];footstep_name(name,contact!=0,material);
             bank_sound(0,"characters",name);
         }
-        if(hud_dirty || hud_loading!=(anim.action==RELOAD)) hud(anim.action==RELOAD);
+        // The one composed during the last frame. Right after that frame the bottom
+        // screen could still be waiting for its previous picture.
+        ui_show_update();
+        bool new_hud=(hud_dirty || hud_loading!=(anim.action==RELOAD)) && hud_begin(anim.action==RELOAD);
+        if(new_hud)room_meanwhile(hud_draw);
         u64 draw_start=svcGetSystemTick();
         rendered_zoom=view_zoom;
         room_render_campaign(&p,&anim,&camera,&fx,render,count,gun<0,rendered_zoom);
+        if(new_hud)ui_defer_update();
         if(log_file && director.controls && !player->dead){
             u64 end=svcGetSystemTick(),ticks=end-frame_start;
             unsigned room=campaign_room_id();

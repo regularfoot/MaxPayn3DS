@@ -96,6 +96,17 @@ bool native_texture_read_limit(FILE *file,C3D_Tex *tex,unsigned limit,bool relig
     return read_texture(file,tex,limit,false,false,0,relight);
 }
 
+bool native_texture_to_vram(C3D_Tex *tex,size_t reserve){
+    if((uintptr_t)tex->data-detail.base<detail.size)return false;
+    size_t bytes=C3D_TexCalcTotalSize(tex->size,tex->maxLevel);
+    void *fast=vramAlloc(bytes);if(!fast)return false;
+    // libctru knows the free space only once something was allocated.
+    if(vramSpaceFree()<reserve){vramFree(fast);return false;}
+    C3D_SyncTextureCopy(tex->data,0,fast,0,bytes,8);
+    linearFree(tex->data);tex->data=fast;
+    return true;
+}
+
 // One optional, page-aligned linear mapping per enhanced stage. It never
 // changes libctru's startup heap (shared with Old 3DS). A constrained HBL
 // process may decline the mapping, in which case use the bounded fallback.
@@ -137,6 +148,16 @@ bool native_texture_upgrade(FILE *file,C3D_Tex *tex,size_t bytes){
     }
     C3D_TexDelete(&staging);
     return ok;
+}
+
+// Blending two mip levels halves the texture rate. With two eyes to fill, that
+// alone took large rooms from 11 to 22 ms of GPU time on a New 3DS.
+static bool blend_mips=true;
+void native_texture_blend_mips(bool blend){blend_mips=blend;}
+void native_texture_bind(int unit,C3D_Tex *tex){
+    // With one level there is nothing to blend, yet the GPU would read it twice.
+    if(tex)C3D_TexSetFilterMipmap(tex,blend_mips && tex->maxLevel?GPU_LINEAR:GPU_NEAREST);
+    C3D_TexBind(unit,tex);
 }
 
 // MAX5 cast files embed their weapon textures. Reuse a resident material

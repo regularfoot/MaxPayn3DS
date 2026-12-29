@@ -15,7 +15,8 @@ static unsigned triangle_count,block_count,block_capacity;
 // The five near-plane rays, movement and ground probes often cover the same
 // few metres. Keep conservative lists of intersecting blocks in face order.
 // Overflow and long rays use the full scan, so this is optional acceleration.
-enum { LOCAL_SETS=4, LOCAL_BLOCKS=128 };
+// One place per character of a large fight, plus the camera and the shots.
+enum { LOCAL_SETS=16, LOCAL_BLOCKS=128 };
 typedef struct {
     Bounds box;
     unsigned count;
@@ -23,20 +24,23 @@ typedef struct {
     uint32_t known[(LOCAL_BLOCKS+31)/32];
 } LocalSet;
 _Static_assert(BLOCK_SIZE==16, "one face candidate mask per collision block");
-static LocalSet local_sets[LOCAL_SETS];
-static unsigned local_used,local_next;
+// The second core draws shadows while the first one may trace for other effects,
+// so each has its own lists. Everything else here only changes between frames.
+typedef struct {LocalSet sets[LOCAL_SETS];unsigned used,next;} LocalSets;
+static LocalSets main_sets,shadow_sets;
+static void forget_local_blocks(void){main_sets.used=main_sets.next=shadow_sets.used=shadow_sets.next=0;}
 static bool intersects(Point lo,Point hi,const Bounds *b){
     return !(hi.x<b->low.x || lo.x>b->high.x || hi.z<b->low.z || lo.z>b->high.z || hi.y<b->low.y || lo.y>b->high.y);
 }
-static LocalSet *local_blocks(Point lo,Point hi){
+static LocalSet *local_blocks(LocalSets *all,Point lo,Point hi){
     if(block_count<20 || block_count>UINT16_MAX || hi.x-lo.x>5 || hi.y-lo.y>5 || hi.z-lo.z>5)return NULL;
-    for(unsigned i=0;i<local_used;i++){
-        LocalSet *s=local_sets+i;const Bounds *b=&s->box;
+    for(unsigned i=0;i<all->used;i++){
+        LocalSet *s=all->sets+i;const Bounds *b=&s->box;
         if(lo.x>=b->low.x && hi.x<=b->high.x && lo.z>=b->low.z && hi.z<=b->high.z && lo.y>=b->low.y && hi.y<=b->high.y)
             return s->count<=LOCAL_BLOCKS?s:NULL;
     }
-    LocalSet *s=local_sets+local_next;local_next=(local_next+1)%LOCAL_SETS;
-    if(local_used<LOCAL_SETS)local_used++;
+    LocalSet *s=all->sets+all->next;all->next=(all->next+1)%LOCAL_SETS;
+    if(all->used<LOCAL_SETS)all->used++;
     s->box=(Bounds){{lo.x-1.5f,lo.y-.8f,lo.z-1.5f},{hi.x+1.5f,hi.y+.8f,hi.z+1.5f}};
     s->count=0;memset(s->known,0,sizeof s->known);
     for(unsigned i=0;i<block_count;i++)if(intersects(s->box.low,s->box.high,blocks+i)){
@@ -105,7 +109,7 @@ bool scene_reserve(unsigned faces){
     owned_blocks=space;block_capacity=needed;return true;
 }
 void scene_bind(const Triangle *faces,unsigned count,const uint8_t *mask,SceneBounds *bounds){
-    local_used=local_next=0;
+    forget_local_blocks();
     body_contact_count=0;
     masks=mask;triangle_count=count;triangles=faces;block_count=(count+BLOCK_SIZE-1)/BLOCK_SIZE;blocks=bounds;
 }
@@ -118,10 +122,11 @@ bool scene_open_bounds(const Triangle *faces,unsigned count,const uint8_t *mask,
     else scene_refit(0,count);
     return true;
 }
+void scene_moved(void){forget_local_blocks();}
 void scene_refit(unsigned first_face,unsigned count) {
     if(!count || first_face>=triangle_count || count>triangle_count-first_face)return;
     // A refit can bring a moving surface into a formerly empty cached region.
-    local_used=local_next=0;
+    forget_local_blocks();
     unsigned last=(first_face+count-1)/BLOCK_SIZE;
     for (unsigned i=first_face/BLOCK_SIZE;i<=last;i++) {
         unsigned first=i*BLOCK_SIZE,n=triangle_count-first;
@@ -129,7 +134,7 @@ void scene_refit(unsigned first_face,unsigned count) {
         scene_face_bounds(triangles+first,n,&blocks[i].low,&blocks[i].high);
     }
 }
-void scene_close(void) { free(owned_blocks);owned_blocks=NULL;blocks=NULL;triangles=NULL;masks=NULL;landing_wall=NULL;triangle_count=block_count=block_capacity=local_used=local_next=0; }
+void scene_close(void) { free(owned_blocks);owned_blocks=NULL;blocks=NULL;triangles=NULL;masks=NULL;landing_wall=NULL;triangle_count=block_count=block_capacity=0;forget_local_blocks(); }
 
 static bool ray_triangle_edge(const Triangle *triangle,Point start,Point dir,float *distance){
     const float origin[]={start.x,start.y,start.z},ray[]={dir.x,dir.y,dir.z};
@@ -172,8 +177,8 @@ bool scene_triangle(const Triangle *t,Point start,Point dir,float *nearest,Point
 }
 static bool walkable_face(unsigned face,void *context);
 static bool solid_floor(unsigned face,void *context);
-bool scene_trace_filtered(Point start,Point dir,float length,unsigned mask,Hit *hit,
-                          bool (*accept)(unsigned face,void *context),void *context) {
+static bool trace_with(LocalSets *sets,Point start,Point dir,float length,unsigned mask,Hit *hit,
+                       bool (*accept)(unsigned face,void *context),void *context) {
     Point end=add(start,dir,length),lo=low(start,end),hi=high(start,end),normal={0};
     float nearest=length;
     bool found=false;unsigned face=0;
@@ -190,7 +195,7 @@ bool scene_trace_filtered(Point start,Point dir,float length,unsigned mask,Hit *
         }
     }
     // A user filter can issue another trace while this one is in progress.
-    LocalSet *near=!accept || accept==walkable_face || accept==solid_floor?local_blocks(lo,hi):NULL;
+    LocalSet *near=!accept || accept==walkable_face || accept==solid_floor?local_blocks(sets,lo,hi):NULL;
     for (unsigned k=0,end=near?near->count:block_count;k<end;k++) {
         unsigned i=near?near->ids[k]:k;
         const Bounds b=blocks[i];
@@ -218,6 +223,10 @@ bool scene_trace_filtered(Point start,Point dir,float length,unsigned mask,Hit *
         *hit=(Hit){add(start,dir,nearest),normal,nearest,face};
     }
     return found;
+}
+bool scene_trace_filtered(Point start,Point dir,float length,unsigned mask,Hit *hit,
+                          bool (*accept)(unsigned face,void *context),void *context) {
+    return trace_with(&main_sets,start,dir,length,mask,hit,accept,context);
 }
 bool scene_trace_mask(Point start,Point dir,float length,unsigned mask,Hit *hit) {
     return scene_trace_filtered(start,dir,length,mask,hit,NULL,NULL);
@@ -270,7 +279,7 @@ static unsigned clip_floor(const Point *src,unsigned n,Point *dst,Point axis,flo
     }
     return count;
 }
-static unsigned surface_patch(const Hit *floor,float radius,Point *vertices,unsigned capacity,bool wall){
+static unsigned surface_patch(LocalSets *sets,const Hit *floor,float radius,Point *vertices,unsigned capacity,bool wall){
     Point axes[]={{1,0,0},{-1,0,0},{0,0,1},{0,0,-1}};
     if(wall){
         Point n=floor->normal;
@@ -279,7 +288,7 @@ static unsigned surface_patch(const Hit *floor,float radius,Point *vertices,unsi
     }
     Point p=floor->point,normal=floor->normal;
     Point extent={wall?2*radius:radius,2*radius,wall?2*radius:radius},lo=add(p,extent,-1),hi=add(p,extent,1);
-    LocalSet *near=local_blocks(lo,hi);
+    LocalSet *near=local_blocks(sets,lo,hi);
     unsigned written=0;
     for(unsigned k=0;k<(near?near->count:block_count);k++){
         unsigned block=near?near->ids[k]:k;
@@ -289,10 +298,11 @@ static unsigned surface_patch(const Hit *floor,float radius,Point *vertices,unsi
             if(!(bits&1) || (masks && !(masks[j]&SCENE_BODY)))continue;
             const Triangle *t=triangles+j;
             if(wall?fabsf(t->normal_y)>.15f:t->normal_y<=.62f)continue;
-            Point poly[2][8]={{t->a,t->b,t->c}};
+            // Nearly every face fails here. Only the others are worth a copy.
+            if(!(fabsf(dot(add(t->a,p,-1),normal))<=.012f && fabsf(dot(add(t->b,p,-1),normal))<=.012f &&
+                 fabsf(dot(add(t->c,p,-1),normal))<=.012f))continue;
+            Point poly[2][8];poly[0][0]=t->a;poly[0][1]=t->b;poly[0][2]=t->c;
             unsigned n=3;
-            for(unsigned i=0;i<3;i++)
-                if(fabsf(dot(add(poly[0][i],p,-1),normal))>.012f)n=0;
             for(unsigned i=0;i<4 && n>=3;i++)
                 n=clip_floor(poly[i&1],n,poly[1-(i&1)],axes[i],dot(p,axes[i])+radius);
             for(unsigned i=2;i<n;i++){
@@ -304,8 +314,15 @@ static unsigned surface_patch(const Hit *floor,float radius,Point *vertices,unsi
     return written;
 }
 
-unsigned scene_floor_patch(const Hit *floor,float radius,Point *vertices,unsigned capacity){return surface_patch(floor,radius,vertices,capacity,false);}
-unsigned scene_wall_patch(const Hit *floor,float radius,Point *vertices,unsigned capacity){return surface_patch(floor,radius,vertices,capacity,true);}
+unsigned scene_floor_patch(const Hit *floor,float radius,Point *vertices,unsigned capacity){return surface_patch(&main_sets,floor,radius,vertices,capacity,false);}
+unsigned scene_wall_patch(const Hit *floor,float radius,Point *vertices,unsigned capacity){return surface_patch(&main_sets,floor,radius,vertices,capacity,true);}
+bool scene_shadow_trace(Point from,float length,Hit *hit){
+    return trace_with(&shadow_sets,from,(Point){0,-1,0},length,SCENE_BODY,hit,walkable_face,NULL);
+}
+unsigned scene_shadow_patch(const Hit *floor,float radius,Point *vertices,unsigned capacity){return surface_patch(&shadow_sets,floor,radius,vertices,capacity,false);}
+
+bool scene_glow_trace(Point from,Point dir,float length,Hit *hit){return trace_with(&shadow_sets,from,dir,length,SCENE_BODY,hit,NULL,NULL);}
+unsigned scene_glow_patch(const Hit *hit,float radius,Point *vertices,unsigned capacity,bool wall){return surface_patch(&shadow_sets,hit,radius,vertices,capacity,wall);}
 
 /* Sweep the center and corners of the near plane along the camera arm. */
 static Point sweep(Point pivot,Point boom,Point right,Point up,CameraTrace camera_trace) {
@@ -780,7 +797,7 @@ static bool try_step_lift(Player *body,float x,float z,bool airborne,bool *playe
     float floor_y=-INFINITY,edge_floor=-INFINITY;bool blocked=false,floor_flat=false;
     float lo_x=fminf(x,p->x)-.22f,hi_x=fmaxf(x,p->x)+.22f;
     float lo_z=fminf(z,p->z)-.22f,hi_z=fmaxf(z,p->z)+.22f;
-    LocalSet *near=local_blocks((Point){lo_x,p->y-SCENE_STEP_DOWN-.01f,lo_z},(Point){hi_x,p->y+1.7f,hi_z});
+    LocalSet *near=local_blocks(&main_sets,(Point){lo_x,p->y-SCENE_STEP_DOWN-.01f,lo_z},(Point){hi_x,p->y+1.7f,hi_z});
     for (unsigned k=0,total=near?near->count:block_count;k<total;k++) {
       unsigned group=near?near->ids[k]:k;
       const Bounds bnd=blocks[group];
@@ -916,7 +933,7 @@ void scene_move_player(Player *p,Jump *j,float dx,float dz,float dt,bool takeoff
 static bool landing_support(Point start,float length,Hit *hit,bool corpse){
     Point lo={start.x-foot_radius,start.y-length,start.z-foot_radius};
     Point hi={start.x+foot_radius,start.y,start.z+foot_radius};
-    LocalSet *near=local_blocks(lo,hi);
+    LocalSet *near=local_blocks(&main_sets,lo,hi);
     Point contacts[2];int best[2]={-1,-1};
     for(unsigned k=0,total=near?near->count:block_count;k<total;k++){
         unsigned group=near?near->ids[k]:k;

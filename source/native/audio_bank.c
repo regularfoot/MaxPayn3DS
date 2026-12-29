@@ -57,6 +57,7 @@ static bool read_stop;
 // worker touches streaming PCM; the game thread consumes completed RAM pages.
 static void stream_reader(void *arg){
     (void)arg;FILE *stream=campaign_file("audio.bank");
+    if(stream)setvbuf(stream,NULL,_IONBF,0);
     for(;;){
         LightEvent_Wait(&read_event);
         LightLock_Lock(&read_lock);bool stop=read_stop;LightLock_Unlock(&read_lock);
