@@ -153,6 +153,37 @@ static bool npc_order_contact(unsigned trigger,unsigned actor,const Event *e){
     prog.external=record_tip;
     return armed && npc_order_recipient==actor;
 }
+// Cameras attached for a while without taking control away. They must show
+// for that long on the game clock, and then give the picture back.
+static int timed_cameras(const char *stage){
+    unsigned checked=0;
+    for(unsigned i=0;i<prog.h.messages;i++){
+        const Message *m=prog.messages+i;
+        unsigned id=lookup(m->target);float seconds=strtof(director_text(m->args[0]),NULL);
+        if(strcmp(director_text(m->op),"cam_attachtodo") || seconds<=0 || seconds>12)continue;
+        reset();director.controls=true;execute(m,id);
+        if(!director_camera_live() || director_view_room()!=director.state[id].room)return 9;
+        camera_clock(seconds*.9f);if(!director_camera_live())return 9;
+        camera_clock(seconds*.2f);if(director_cut() || director.camera!=DIRECTOR_NONE || director_view_room()!=director.state[0].room)return 9;
+        director.controls=false;execute(m,id);camera_clock(seconds*2);
+        if(!director_camera_live())return 9;
+        checked++;
+    }
+    reset();
+    if(!strcmp(stage,"part1_level1") || !strcmp(stage,"p1_l1-1")){
+        // Killing the guard behind the gate cuts to a close-up of him.
+        unsigned guard=director_find("::gate::enemy"),lens=director_find("::gate::cam_01"),live=0;bool slow=false;
+        if(guard>=director.count || lens>=director.count)return 9;
+        director.controls=true;dispatch(guard,EV_DEATH,0);
+        for(unsigned tick=0;tick<120;tick++){
+            director_tick(1/30.f);
+            if(!director.controls)return 9;
+            if(director_camera_live()){live++;if(director.camera!=lens)return 9;slow|=director.speed<.3f;}
+        }
+        if(live<28 || live>32 || !slow || director_cut())return 9;
+    }
+    reset();printf("TIMED_CAMERAS\t%s\t%u\n",stage,checked);return 0;
+}
 // Inspect every command table, including scenes entered without locking input.
 // Runtime actor selection still needs the native simulation; the camera and
 // clip resources here are the same ones opened by the game.
@@ -235,7 +266,21 @@ static int cast_and_cameras(const char *stage){
         }
     }
     printf("CAST_CAMERAS\t%s\t%u\t%u\n",stage,cues,cameras);
-    return 0;
+    return timed_cameras(stage);
+}
+static bool sees(unsigned exit,bool controls){
+    director.controls=controls;director_open_views();return director.view_exits[exit];
+}
+// A script closes the side of an opening it names. The other side still shows
+// the room behind it: always in a cutscene, in play only if it is no door.
+static int one_sided_exits(const char *stage){
+    if(strcmp(stage,"p1_l2-1") && strcmp(stage,"part1_level2"))return 0;
+    reset();
+    unsigned id=director_find("::finito::exit_to_street");if(id>=director.count)return 9;
+    unsigned near=prog.def[id].exit,far=prog.def[id].pair;
+    director.exits[near]=director.exits[far]=false;
+    bool right=!sees(near,false) && sees(far,false) && !sees(far,true);
+    reset();return right?0:9;
 }
 static bool begins_movie(const Event *e){
     for(unsigned j=e->first;j<e->first+e->count;j++){
@@ -387,5 +432,6 @@ int main(int argc,char **argv){
     base.director=director;memcpy(base.states,director.state,director.count*sizeof *base.states);
     memcpy(base.motion,motion,sizeof motion);memcpy(base.props,campaign_props,sizeof campaign_props);base.stamp=prog.stamp;
     int result=!strcmp(argv[3],"--cast")?cast_and_cameras(stage):!strcmp(argv[3],"--endpoints")?endpoints(stage):!strcmp(argv[3],"--boot")?boot(stage):chains(stage);
+    if(!result && !strcmp(argv[3],"--cast"))result=one_sided_exits(stage);
     free(visited_messages);free(base.states);free(agents);free(support);campaign_nav_close();campaign_bounds_close();director_close();return result;
 }

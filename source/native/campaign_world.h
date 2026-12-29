@@ -62,6 +62,8 @@ bool campaign_actor_exit(unsigned room,Point feet,Point next,CampaignExit *out);
 bool campaign_ray_exit(unsigned room,Point start,Point direction,float *limit,const bool *enabled,CampaignExit *exit);
 bool campaign_bone_frame(unsigned owner,const char *bone,Point *position,Point *direction,Point *vertical);
 bool campaign_sound_path(unsigned room,Point listener,unsigned source_room,Point source,const bool *enabled,Point *apparent,float *distance);
+// The shortest way through several rooms, closed doors included.
+bool campaign_sound_reach(unsigned room,Point listener,unsigned source_room,Point source,const bool *enabled,float limit,Point *apparent,float *distance);
 bool campaign_camera_trace(const Point *feet,Point start,Point direction,float length,const bool *enabled,Hit *hit);
 void campaign_pierced_props(unsigned room,Point start,Point dir,float limit,uint32_t *seen,unsigned owner,float damage);
 bool campaign_ray_blast(unsigned room,Point start,Point dir,float limit,Hit *hit,int *prop);

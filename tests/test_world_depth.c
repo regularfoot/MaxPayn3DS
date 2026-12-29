@@ -14,8 +14,9 @@ static void test_aperture_overlap(void){
     const ApertureDepth ranges[]=APERTURE_DEPTH_RANGES;
     // Allow a guard band at both clip boundaries. The previous projection
     // alone misses the strip around Z/W = -1 observed at a bedroom doorway.
+    // Up to a millimetre from the eye. Nearer openings fill the screen.
     const float guard=1.f/4096;
-    for(float depth=.9998f;depth<4000;depth*=1.0001f){
+    for(float depth=.9998f;depth<80;depth*=1.0001f){
         bool covered=false;
         for(unsigned i=0;i<sizeof ranges/sizeof ranges[0];i++){
             float z=ranges[i].scale*(ranges[i].offset-depth);
@@ -27,6 +28,25 @@ static void test_aperture_overlap(void){
     // neighbouring room behind doors, walls or railings.
     for(unsigned i=0;i<sizeof ranges/sizeof ranges[0];i++)
         assert(ranges[i].scale>0 && ranges[i].offset>.997f);
+}
+// The vertex shader's numbers: 16 bits of mantissa.
+static float shader_number(float v){
+    int e;float m=frexpf(v,&e);return ldexpf(truncf(m*131072)/131072,e);
+}
+static void test_aperture_rounding(void){
+    // An opening that faces the eye: beyond the margin, no corner may round
+    // to the other side of an eye that is still in front of it.
+    unsigned seed=1;
+    for(unsigned i=0;i<200000;i++){
+        float r[8];for(unsigned k=0;k<8;k++){seed=seed*1103515245u+12345u;r[k]=(seed>>16&32767)/16383.5f-1;}
+        float size=4+396*fabsf(r[0]),eye[3]={size*r[1],size*r[2],size*r[3]};
+        float n[3]={r[4],r[5],r[6]},l=sqrtf(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]);if(l<.1f)continue;
+        float margin=aperture_rounding(eye[0],eye[1],eye[2]),offset=0,sum=0;
+        for(unsigned k=0;k<3;k++){n[k]/=l;offset-=n[k]*eye[k];}
+        for(unsigned k=0;k<3;k++)sum=shader_number(sum+shader_number(shader_number(n[k])*shader_number(eye[k]+n[k]*margin)));
+        assert(shader_number(sum+shader_number(offset))>0);
+    }
+    assert(aperture_rounding(400,20,400)<.07f);
 }
 static void test_wide_lens(void){
     const float rad=3.14159265f/180,normal=62*rad;
@@ -106,6 +126,7 @@ int main(void){
     test_sampling();
     test_cast_bounds();
     test_aperture_overlap();
+    test_aperture_rounding();
     test_wide_lens();
     assert(fog_use_linear(.08f,291,0,85));
     assert(sampled(48,.08f,291,0,85,false)<.17f);

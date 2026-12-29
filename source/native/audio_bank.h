@@ -20,6 +20,7 @@ size_t bank_ambient_size(void);
 void bank_store_ambient(void *data);
 bool bank_restore_ambient(const void *data,size_t bytes);
 void bank_attached_sound(unsigned owner,const char *group,const char *name,Point position,bool follow,bool force_spatial,const char *bone);
+void bank_script_sound(unsigned owner,const char *group,const char *name,Point position,bool follow,bool force_spatial,const char *bone);
 void bank_stop_spatial(unsigned owner,const char *bone);
 void bank_clear(void);
 void bank_pause(bool paused);

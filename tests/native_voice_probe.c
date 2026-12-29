@@ -10,6 +10,9 @@ bool campaign_bone_frame(unsigned id,const char *bone,Point *p,Point *direction,
     if(id || strcmp(bone,"head"))return false;
     *p=(Point){1,2,3};return true;
 }
+bool campaign_sound_reach(unsigned room,Point ear,unsigned source_room,Point source,const bool *enabled,float limit,Point *apparent,float *distance){
+ (void)room;(void)ear;(void)source_room;(void)source;(void)enabled;(void)limit;(void)apparent;(void)distance;return false;
+}
 bool campaign_sound_path(unsigned room,Point ear,unsigned source_room,Point source,const bool *enabled,Point *apparent,float *distance){
     (void)room;(void)ear;(void)source_room;(void)enabled;*apparent=source;*distance=0;return true;
 }

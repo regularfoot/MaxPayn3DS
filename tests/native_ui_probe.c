@@ -3,7 +3,15 @@
 #include <stddef.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <stdio.h>
+// Like the console's SD card: a rename never replaces an existing file.
+static int sd_rename(const char *from,const char *to){
+    if(!access(to,F_OK))return -1;
+    return rename(from,to);
+}
+#define rename sd_rename
 #include "../source/native/ui.c"
+#undef rename
 static unsigned step,steps;
 static uint32_t inputs[64],flips;
 static touchPosition taps[64];
@@ -230,6 +238,12 @@ static void stick_checks(void){
     write_settings();assert(!settings_dirty);
     ui_settings.swap_sticks=1;
     assert(read_current_settings(config) && !swapped_sticks());
+    // A complete temporary file is newer than the one it could not replace.
+    ui_settings.swap_sticks=1;config="stick-test.new";settings_dirty=true;write_settings();config="stick-test.bin";
+    assert(!rename("stick-test.new",config_temp));ui_settings.swap_sticks=0;
+    read_settings();assert(swapped_sticks() && access(config_temp,F_OK));
+    ui_settings.swap_sticks=0;assert(read_current_settings(config) && swapped_sticks());
+    ui_settings.swap_sticks=0;settings_dirty=true;write_settings();assert(!settings_dirty);
     for(int model=0;model<2;model++){
         new_model=model;
         ui_settings.scheme=0;

@@ -518,7 +518,7 @@ static void draw_eye(C3D_RenderTarget *screen,const C3D_Mtx *projection_eye,cons
     sky.r[0].w=sky.r[1].w=sky.r[2].w=0;
     C3D_Mtx sky_clip;
     Mtx_Multiply(&sky_clip,projection_eye,&sky);
-    if (!mission) campaign_draw(projection_location,&combined,&sky_clip,director.exits);
+    if (!mission) campaign_draw(projection_location,&combined,&sky_clip,director.view_exits);
     else {
         C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,projection_location,&sky_clip);
         C3D_DepthTest(false,GPU_ALWAYS,GPU_WRITE_COLOR);
@@ -549,7 +549,7 @@ static void draw_eye(C3D_RenderTarget *screen,const C3D_Mtx *projection_eye,cons
         while(portal!=255){
             Player placed=*body;unsigned body_view=portal;
             if(!mission){
-                if(!i && (!campaign_view_enabled(portal,director.exits) || !campaign_placement(director.state[0].room,portal,&placed))){
+                if(!i && (!campaign_view_enabled(portal,director.view_exits) || !campaign_placement(director.state[0].room,portal,&placed))){
                     portal=campaign_next_view(portal);continue;
                 }
                 body_view=campaign_body_view(portal,campaign_actor_feet(i),body->crouched);
@@ -593,7 +593,7 @@ static void draw_eye(C3D_RenderTarget *screen,const C3D_Mtx *projection_eye,cons
     if(!mission){campaign_stencil(0);C3D_TexEnvFunc(C3D_GetTexEnv(0),C3D_RGB,GPU_REPLACE);}
     C3D_CullFace(GPU_CULL_NONE);
     if(!mission){
-        campaign_queue_translucent(projection_location,&combined,director.exits);
+        campaign_queue_translucent(projection_location,&combined,director.view_exits);
         if(glow.count && campaign_first_view(campaign_room_id())==0 && campaign_visible_transform(0))
             alpha_submit(ALPHA_GLOW,&combined,0,&glow.binding,0,glow.count,&glow.mask,NULL,0);
         effects_queue(&combined,fx);particles_queue(&combined);
@@ -610,7 +610,7 @@ static void draw_eye(C3D_RenderTarget *screen,const C3D_Mtx *projection_eye,cons
     C3D_FixedAttribSet(1,0,0,0,1);
     C3D_FixedAttribSet(2,0,0,0,1);
     C3D_FogGasMode(GPU_NO_FOG,GPU_PLAIN_DENSITY,false);
-    effects_draw(!pause_overlay && (mission || (!director.state[0].dead && campaign_reticle_visible() && director.controls && presentation_value(presentation.visibility)>=.5f)),
+    effects_draw(!pause_overlay && (mission || (!director.state[0].dead && campaign_reticle_visible() && !director_cut() && presentation_value(presentation.visibility)>=.5f)),
                  mission!=NULL);
     unsigned bars=mission?0:presentation_bar_pixels();
     if(bars){
@@ -648,7 +648,7 @@ static RoomDrawTiming draw_timing;
 RoomDrawTiming room_draw_timing(void){return draw_timing;}
 static float cinematic_near_clip(void){
     float clip=near_clip;
-    if(director.controls || director.camera>=director.count || director.path.path!=DIRECTOR_NONE)return clip;
+    if(!director_camera_live() || director.path.path!=DIRECTOR_NONE)return clip;
     // Authored close-ups can sit just above a tabletop. The gameplay near
     // plane cut the surface open below the phone even though its mesh was whole.
     Point eye;director_pose(director.camera,&eye,NULL,NULL);
@@ -693,7 +693,7 @@ static void render_frame(const Player *p,const Animation *anim,const Camera *cam
         Point pos=body->position;
         float depth=(pos.x-camera->eye.x)*camera->forward.x+(pos.y+1-camera->eye.y)*camera->forward.y+
                     (pos.z-camera->eye.z)*camera->forward.z;
-        bool cinematic=!mission && (!director.controls || director.path.path!=DIRECTOR_NONE || director.state[0].room!=campaign_room_id());
+        bool cinematic=!mission && (director_cut() || director.path.path!=DIRECTOR_NONE || director.state[0].room!=campaign_room_id());
         if(!i && cinematic){
             if(campaign_first_view(director.state[0].room)==255)continue;
         }else if((!i && scene_camera_hides_player(camera,p)) || depth< -2.5f)continue;
@@ -712,7 +712,7 @@ static void render_frame(const Player *p,const Animation *anim,const Camera *cam
     draw_timing.skin=svcGetSystemTick()-section;section=svcGetSystemTick();
     async_log_watch("effects");
     if(!mission){prepare_shadows(visible,camera);glow_prepare(camera);campaign_prepare_weapon_effects(visible,count);particles_prepare(camera);}
-    effects_prepare(fx,camera,zoom,!mission && director.controls && director.can_use);
+    effects_prepare(fx,camera,zoom,!mission && !director_cut() && director.can_use);
     draw_timing.effects=svcGetSystemTick()-section;section=svcGetSystemTick();
     async_log_watch("draw-commands");
     C3D_FVec eye=FVec3_New(camera->eye.x,camera->eye.y,camera->eye.z);
@@ -723,7 +723,7 @@ static void render_frame(const Player *p,const Animation *anim,const Camera *cam
     float clip=mission?near_clip:cinematic_near_clip();
     float fov=camera_fov(scale);
     if (zoom>1) fov=2*atanf(tanf(fov*.5f)/zoom);
-    float lens_scale=!mission && !skyline && director.controls?camera_lens_scale(normal_fov,fov):1.f;
+    float lens_scale=!mission && !skyline && !director_cut()?camera_lens_scale(normal_fov,fov):1.f;
     clip*=lens_scale;
     Mtx_PerspTilt(&monoscopic_projection,fov,400.f/240.f,clip,far_clip,true);
     unsigned first_eye_words=0;

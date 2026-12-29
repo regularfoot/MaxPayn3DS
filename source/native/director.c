@@ -225,8 +225,10 @@ static bool arms_push_sensor(const EntityDef *d,unsigned activate){
     return false;
 }
 static uint16_t lookup(uint16_t id);
+static void survey_exits(void);
 bool director_item_preview(unsigned item){
-    if(item>=director.count || !(prog.def[item].flags&2) || director.state[item].enabled)return false;
+    if(item>=director.count || !(prog.def[item].flags&2) || director.state[item].enabled || director.state[item].loot_collected)return false;
+    if(director_item_waiting(director.state+item))return true;
     for(unsigned id=0;id<director.count;id++){
         const EntityState *st=director.state+id;
         const EntityDef *d=prog.def+id;
@@ -552,6 +554,7 @@ bool director_open(const char *stage,DirectorAction action,FILE *journal) {
     for(unsigned j=0;j<16;j++){char key[16];snprintf(key,sizeof key,"pose%u",j);prog.pose_key[j]=text_id(key);}
     prog.activator_name=text_id("activator");prog.activator=0;
     prog.signature=stage_signature();
+    survey_exits();director_open_views();
     director.journal=journal;prog.external=action;return true;
 fail:director_close();return false;
 }
@@ -696,6 +699,8 @@ static void execute(const Message *m,unsigned owner) {
     else if(!strcmp(op,"gm_setplayercontrolledslowmotion")) director.player_slow=on;
     else if(!strcmp(op,"gm_setplayercontrols")) {
         prog.opening_timer=NULL;director.controls=on;
+        // A hundred seconds means "until released". Play never waits for that.
+        if(on && director.camera_time>20)director.camera_time=0;
     }
     else if(!strcmp(op,"gm_enablewidescreen")) director.widescreen=on;
     else if(!strcmp(op,"gm_changeglobalgamespeed")) {
@@ -774,8 +779,8 @@ static void execute(const Message *m,unsigned owner) {
             }
         }
         else if(!strcmp(op,"c_causedamage")){director_hit(target,amount);if(!target)director_log_player_death(owner,op);}
-        else if(!strcmp(op,"li_activatelevelitem")) st->enabled=on;
-        else if(!strcmp(op,"li_removelevelitem")) st->enabled=false;
+        else if(!strcmp(op,"li_activatelevelitem")) director_switch_item(st,on);
+        else if(!strcmp(op,"li_removelevelitem")) director_take_item(st);
         else if(!strcmp(op,"c_teleport")) {
             unsigned dest=lookup(arg0);
             if(dest<director.count) {
@@ -809,8 +814,12 @@ static void execute(const Message *m,unsigned owner) {
             if(amount>0)activate_character(target,true);
         } else if(!strcmp(op,"c_sendspecial")) dispatch(target,EV_SPECIAL,0);
         else if(!strcmp(op,"cam_attachtodo")) {
-            if(amount>0) director.camera=target;
-            else if(director.camera==target) director.camera=DIRECTOR_NONE;
+            if(amount>0){director.camera=target;director.camera_time=amount;}
+            else{
+                // Any object can hand the picture back, not only the camera's own.
+                director.camera_time=0;
+                if(director.camera==target)director.camera=DIRECTOR_NONE;
+            }
         }
     }
     if(prog.external) prog.external(!strcmp(director_text(m->target),"righthandweapon")?owner:target,op,args,m->count);
@@ -919,6 +928,28 @@ static Affine compose_motion(const float parent[12],Affine local){
     }
     return local;
 }
+enum { SIDE_CLOSES=1,SIDE_DOOR=2 };
+static uint8_t exit_sides[DIRECTOR_EXITS];
+// Every opening has one exit in each room. A script names the side it closes:
+// a window that is shut from inside still shows its room to a street camera.
+static void survey_exits(void){
+    memset(exit_sides,0,sizeof exit_sides);
+    for(unsigned i=0;i<prog.h.messages;i++){
+        const Message *m=prog.messages+i;
+        if(m->count<2 || strcmp(director_text(m->op),"gm_enableexit"))continue;
+        unsigned id=lookup(m->args[0]);
+        if(id>=director.count || prog.def[id].exit>=DIRECTOR_EXITS)continue;
+        bool opens=truth(director_text(m->args[1]));
+        exit_sides[prog.def[id].exit]|=opens?SIDE_DOOR:SIDE_CLOSES;
+        if(opens && prog.def[id].pair<DIRECTOR_EXITS)exit_sides[prog.def[id].pair]|=SIDE_DOOR;
+    }
+}
+void director_open_views(void){
+    // In play a closed door hides what lies behind it. Leave that room undrawn.
+    bool cut=director_cut();
+    for(unsigned i=0;i<DIRECTOR_EXITS;i++)
+        director.view_exits[i]=director.exits[i] || (!(exit_sides[i]&SIDE_CLOSES) && (cut || !(exit_sides[i]&SIDE_DOOR)));
+}
 bool director_emitter_prop(unsigned entity,unsigned prop){
     if(!entity || entity>=director.count || prop>=CAMPAIGN_PROPS || (prog.def[entity].flags&4))return false;
     unsigned source=prog.def[entity].prop;
@@ -1002,10 +1033,20 @@ void director_camera_tick(float dt) {
     camera_events(path->key,start*rate,path->time*rate,false);
     if(path->time>=duration){uint16_t key=path->key;path->path=DIRECTOR_NONE;director.skip_death_view=false;camera_events(key,0,0,true);}
 }
+bool director_camera_live(void){
+    return director.camera<director.count && (!director.controls || (director.camera_time>0 && !director.state[0].dead));
+}
+// The attached time runs on the game clock, like the camera's own animation.
+// A cutscene keeps its last camera until a script replaces or releases it.
+static void camera_clock(float dt){
+    if(director.camera==DIRECTOR_NONE)return;
+    director.camera_time=fmaxf(0,director.camera_time-dt);
+    if(director.controls && director.camera_time<=0)director.camera=DIRECTOR_NONE;
+}
 unsigned director_view_room(void) {
     if(director.state[0].dead || (director.skip_death_view && director.path.path!=DIRECTOR_NONE))return director.state[0].room;
     if(director.path.path!=DIRECTOR_NONE && director.path.parented)return director.state[director.path.owner].room;
-    return director.state[!director.controls && director.camera<director.count?director.camera:0].room;
+    return director.state[director_camera_live()?director.camera:0].room;
 }
 // A script can replace or restart its own idle in a frame message. Stop the
 // outgoing interval immediately, including when the replacement uses the same KF2.
@@ -1106,6 +1147,7 @@ static bool prop_motion_blocked(unsigned prop,unsigned room,Affine candidate){
     return motion_collides(prop,room,candidate,m->invalid_contact?16:0,m->damaging);
 }
 void director_tick(float dt) {
+    camera_clock(dt);
     if(prog.opening_timer && (prog.opening_timer->clip!=prog.opening_clip || prog.opening_timer->reverse))
         release_opening_timer(prog.opening_timer);
     for(unsigned i=0;i<director.count;i++) {

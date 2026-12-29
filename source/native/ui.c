@@ -258,10 +258,16 @@ static bool read_current_settings(const char *path){
     if(ok){ui_settings=s;gyro_set_bias(s.gyro_bias);}
     return ok;
 }
+// Renaming over an existing file fails on the SD card.
+static bool replace_settings(void){
+    remove(config);
+    return !rename(config_temp,config);
+}
 static void read_settings(void){
+    // A complete temporary file is the newest: either the last replacement was
+    // interrupted, or an older build could not replace the file at all.
+    if(read_current_settings(config_temp)){replace_settings();return;}
     if(read_current_settings(config))return;
-    // FAT may have removed the previous file before an interrupted rename.
-    if(read_current_settings(config_temp)){rename(config_temp,config);return;}
     FILE *file=fopen(legacy_config,"rb");
     if(!file)return;
     UiSettings s=ui_settings;
@@ -423,7 +429,7 @@ static void write_settings(void){
     size_t bytes=ui_settings.swap_sticks?SETTINGS_BYTES:STICK_OFFSET;
     bool ok=fwrite("MPS2",1,4,file)==4 && fwrite(&ui_settings,1,bytes,file)==bytes;
     if(fclose(file))ok=false;
-    if(ok && !rename(config_temp,config))settings_dirty=false;
+    if(ok && replace_settings())settings_dirty=false;
 }
 static unsigned setting_min(int id){return id==GYRO_DEADZONE?0:MIN_PERCENT;}
 static unsigned setting_step(int id){return id==GYRO_DEADZONE?1:STEP_PERCENT;}

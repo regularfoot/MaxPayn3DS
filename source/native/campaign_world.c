@@ -1509,6 +1509,10 @@ static bool portal_mask(const StageRoom *room,const Aperture *a,int loc,const C3
     // Keep the mask on the correct side of quantization for each eye.
     C3D_FVec center=Mtx_MultiplyFVecH(view,FVec3_New(a->verts[0].x,a->verts[0].y,a->verts[0].z));
     world_map(world_depth.linear_fog?depth_surface_bias(center.w,world_depth.far_clip):depth_surface_bias(center.z,center.w));
+    // Rounding could drop an opening that touches the eye from its own mask.
+    if(!inside && crosses_eye && distance>0 && distance<=aperture_rounding(eye.x,eye.y,eye.z))
+        inside=portal_contains(a->verts,a->indices,a->count,n,
+                               (Point){eye.x-distance*n.x,eye.y-distance*n.y,eye.z-distance*n.z});
     if(inside){
         C3D_Mtx screen;Mtx_Identity(&screen);C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,loc,&screen);
         C3D_DepthTest(true,GPU_ALWAYS,0);
@@ -1957,6 +1961,40 @@ bool campaign_sound_path(unsigned room,Point listener,unsigned source_room,Point
     }
     if(!isfinite(best))return false;
     *distance=best;return true;
+}
+bool campaign_sound_reach(unsigned room,Point listener,unsigned source_room,Point source,const bool *enabled,float limit,Point *apparent,float *distance){
+    if(room>=world.h.rooms || source_room>=world.h.rooms || !world.rooms)return false;
+    // Each room is entered by its shortest way in. A closed door counts as a
+    // detour, so an open way round is preferred to going through the wood.
+    enum { CLOSED=8 };
+    typedef struct {Point at,via;float length,cost;bool seen,done;} Step;
+    static Step steps[128];
+    memset(steps,0,world.h.rooms*sizeof *steps);
+    steps[room]=(Step){.at=listener,.seen=true};
+    for(;;){
+        unsigned near=world.h.rooms;
+        for(unsigned i=0;i<world.h.rooms;i++)
+            if(steps[i].seen && !steps[i].done && (near==world.h.rooms || steps[i].cost<steps[near].cost))near=i;
+        if(near==world.h.rooms)return false;
+        Step *s=steps+near;s->done=true;
+        if(near==source_room){
+            float length=s->length+sound_distance(s->at,source);
+            if(length>limit)return false;
+            *apparent=near==room?source:s->via;*distance=length;return true;
+        }
+        StageRoom *r=world.rooms+near;
+        for(unsigned i=0;i<r->info.exits;i++){
+            Aperture *a=r->openings+i;unsigned next=a->exit.room;
+            if(steps[next].done)continue;
+            // Levels switch an opening off while its door is shut.
+            bool open=enabled[a->exit.id] && sound_opening(near,a,svcGetSystemTick());
+            Point at=open?a->sound_opening:(Point){(a->box.lo.x+a->box.hi.x)*.5f,(a->box.lo.y+a->box.hi.y)*.5f,(a->box.lo.z+a->box.hi.z)*.5f};
+            float step=sound_distance(s->at,at),length=s->length+step,cost=s->cost+step+(open?0:CLOSED);
+            if(length>limit || (steps[next].seen && steps[next].cost<=cost))continue;
+            steps[next]=(Step){.at=campaign_transform(&a->exit,at,false),.via=near==room?at:s->via,
+                .length=length,.cost=cost,.seen=true};
+        }
+    }
 }
 bool campaign_camera_trace(const Point *feet,Point start,Point direction,float length,const bool *enabled,Hit *hit){
     unsigned room=world.current;

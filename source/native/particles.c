@@ -27,7 +27,7 @@ static struct {float mean,spread;} *lifetimes;
 static uint16_t (*variants)[4];
 static ParticleTracks tracks;
 typedef struct {Point low,high,origin,marker;unsigned room;float ttl;} ClipBox;
-typedef struct {Point origin,forward,up;unsigned owner,room,id,seed,bone;float age,deadline;bool active,attached;} Burst;
+typedef struct {Point origin,forward,up;unsigned owner,room,id,seed,bone;float age,deadline;bool active,attached;bool unseen,waited;} Burst;
 enum { BURSTS=32, SPRITE_SNOW=0x2000, SPRITE_LIQUID=0x4000, SPRITE_CLIPPED=0x8000 };
 static float snow_entry[LIMIT];
 static Burst bursts[BURSTS];
@@ -191,7 +191,7 @@ bool particles_valid(void) {
 static float random_unit(void){seed=seed*1664525+1013904223;return (seed>>8)*(1.f/16777216.f);}
 static bool nearby(unsigned room) {
     for(unsigned view=campaign_first_view(room);view!=255;view=campaign_next_view(view))
-        if(campaign_view_enabled(view,director.exits))return true;
+        if(campaign_view_enabled(view,director.view_exits))return true;
     return false;
 }
 static Point cross(Point a,Point b){
@@ -219,8 +219,7 @@ static float emitter_period(unsigned index,const Burst *burst,float period){
     float variation=2.f*(hash>>8)*(1.f/16777216.f)-1.f;
     return fmaxf(.001f,lifetimes[index].mean+variation*lifetimes[index].spread);
 }
-static Burst *start_burst(unsigned owner,unsigned id,unsigned room,Point at,Point forward,Point up){
-    if(!nearby(room))return NULL;
+static Burst *begin_burst(unsigned owner,unsigned id,unsigned room,Point at,Point forward,Point up){
     unsigned slots=id+1==blood_effect?BURSTS:BURSTS-2;
     for(unsigned i=0;i<slots;i++)if(!bursts[i].active){
         const ParticleGroup *g=groups+id;
@@ -235,6 +234,9 @@ static Burst *start_burst(unsigned owner,unsigned id,unsigned room,Point at,Poin
         return burst;
     }
     return NULL;
+}
+static Burst *start_burst(unsigned owner,unsigned id,unsigned room,Point at,Point forward,Point up){
+    return nearby(room)?begin_burst(owner,id,room,at,forward,up):NULL;
 }
 void particles_blood(unsigned owner,unsigned room,Point impact,Point direction){
     if(!defs || !blood_effect || !nearby(room))return;
@@ -334,7 +336,7 @@ static void field_shares(void){
         Point marker;director_pose(s.owner,&marker,NULL,NULL);
         float nearest=INFINITY;
         for(unsigned view=campaign_first_view(room);view!=255;view=campaign_next_view(view)){
-            if(!campaign_view_enabled(view,director.exits))continue;
+            if(!campaign_view_enabled(view,director.view_exits))continue;
             Player body={.position=marker};
             if(!campaign_placement(room,view,&body))continue;
             float x=body.position.x-player.x,y=body.position.y-player.y,z=body.position.z-player.z;
@@ -526,8 +528,10 @@ void particles_event(unsigned owner,const char *op,const char *name,const char *
     if(!defs[id].loop && defs[id].kind!=7){
         if(groups){
             Point p,f,u;director_pose(owner,&p,&f,&u);
-            Burst *b=start_burst(owner,id,director.state[owner].room,p,f,u);
-            if(b){b->attached=true;b->bone=attachment_bone(bone);}
+            // The same script may have opened a door or cut to a camera just
+            // before. What is in view is only known after the next frame.
+            Burst *b=begin_burst(owner,id,director.state[owner].room,p,f,u);
+            if(b){b->attached=true;b->bone=attachment_bone(bone);b->unseen=!nearby(b->room);}
         }else emit(owner,id,defs[id].kind==4?12:7);
         return;
     }
@@ -622,6 +626,12 @@ void particles_tick(float dt) {
                 director_pose(b->owner,&b->origin,&b->forward,&b->up);
             b->room=director.state[b->owner].room;
         }
+        if(b->unseen && !nearby(b->room)){
+            // Waits for one frame to be drawn, and has not begun until then.
+            if(b->waited)b->active=false;
+            b->waited=true;continue;
+        }
+        b->unseen=false;
         float end=fminf(b->deadline,b->age+dt);
         if(nearby(b->room))emit_layers(b->owner,b->id,b->room,b->origin,b->forward,b->up,b->age,end,boxes+PARTICLE_SOURCES+i,b,false);
         b->age=end;if(end>=b->deadline)b->active=false;
@@ -765,7 +775,7 @@ void particles_prepare(const Camera *c) {
         unsigned frame=tracks.frames?particle_frame(&tracks,p->variant,t):frames[t<1?(unsigned)(t*4):3];
         unsigned page=frame/64;
         for(unsigned portal=campaign_first_view(p->room);portal!=255 && n<LIMIT;portal=campaign_next_view(portal)){
-            if(!campaign_view_enabled(portal,director.exits))continue;
+            if(!campaign_view_enabled(portal,director.view_exits))continue;
             Player body={.position=p->pos};if(!campaign_placement(p->room,portal,&body))continue;
             Point o=body.position;
             float depth=(o.x-c->eye.x)*c->forward.x+(o.y-c->eye.y)*c->forward.y+(o.z-c->eye.z)*c->forward.z;

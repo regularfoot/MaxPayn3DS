@@ -26,6 +26,9 @@ FILE *campaign_file(const char *name){return fopen(name,"rb");}
 void director_pose(unsigned id,Point *p,Point *forward,Point *up){(void)id;(void)forward;(void)up;if(p)*p=(Point){0};}
 bool campaign_bone_frame(unsigned id,const char *bone,Point *p,Point *direction,Point *vertical){
     (void)direction;(void)vertical;(void)id;(void)bone;(void)p;return false;}
+bool campaign_sound_reach(unsigned room,Point ear,unsigned source_room,Point source,const bool *enabled,float limit,Point *apparent,float *distance){
+ (void)room;(void)ear;(void)source_room;(void)source;(void)enabled;(void)limit;(void)apparent;(void)distance;return false;
+}
 bool campaign_sound_path(unsigned room,Point ear,unsigned source_room,Point source,const bool *enabled,Point *apparent,float *distance){
  (void)room;(void)ear;(void)source_room;(void)enabled;*apparent=source;*distance=0;return true;
 }

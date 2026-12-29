@@ -305,6 +305,8 @@ static void drawer_item(void){
     assert(item<director.count && sensor<director.count);
     const Point initial=director.state[item].position;
     assert(!director_item_near(item,initial));
+    // Out of reach, but in plain sight through a glass door.
+    assert(director_item_preview(item));
     director_event(sensor,EV_ENTITY,"t_activate");
     advance(60,30);
     Point current;
@@ -313,6 +315,9 @@ static void drawer_item(void){
     Point feet={current.x,current.y-1,current.z-director.def[item].radius};
     assert(director_item_near(item,feet));
     assert(initial.z-feet.z>director.def[item].radius+.15f);
+    director_take_item(director.state+item);
+    director_switch_item(director.state+item,true);
+    assert(!director_item_near(item,feet) && !director_item_preview(item));
     director_close();campaign_close();
 }
 

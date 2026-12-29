@@ -14,6 +14,17 @@ typedef struct {
     uint8_t idle,pose_variant;bool wounded,force_wounded;
     bool enabled,inside,reverse,paused,invulnerable,dead,hostile,activated,infinite_ammo,loot_collected,pass_projectiles,immortal;
 } EntityState;
+/* A pickup the script has not switched on yet is in plain sight, for example
+   behind the glass of a closed cabinet. It only cannot be taken. Once taken or
+   removed it is gone for good. Both facts live in fields only characters use, so
+   the save format stays. Older saves have neither set and go on as before. */
+static inline bool director_item_waiting(const EntityState *e){return !e->enabled && e->force_wounded && !e->loot_collected;}
+static inline void director_switch_item(EntityState *e,bool on){
+    if(e->loot_collected)return;
+    if(on || e->enabled)e->force_wounded=!on;
+    e->enabled=on;
+}
+static inline void director_take_item(EntityState *e){e->enabled=e->force_wounded=false;e->loot_collected=true;}
 typedef struct {uint16_t path,key,owner;bool parented;float time;} CameraPath;
 typedef struct {char skin[64];float top,bottom,radius,health,slow;uint8_t autoaim,timed,reserved[2];} Combatant;
 _Static_assert(sizeof(Combatant)==88,"combatant bank layout");
@@ -21,9 +32,10 @@ typedef struct {
     Combatant *combatants;
     const Combatant **by_actor;
     bool skip_death_view,can_use,dodge_immortal,dodge_pass_projectiles;
-    bool exits[DIRECTOR_EXITS],ai_exits[DIRECTOR_EXITS],controls,player_slow,collision_dirty,novel,finished,autosave,widescreen,failed,reload;
+    bool exits[DIRECTOR_EXITS],ai_exits[DIRECTOR_EXITS],view_exits[DIRECTOR_EXITS],controls,player_slow,collision_dirty,novel,finished,autosave,widescreen,failed,reload;
     uint16_t notes[DIRECTOR_NOTES],note_count,next_level,objective,camera;
     CameraPath path;
+    float camera_time; // game seconds an attached camera still has while the player keeps control
     float speed,speed_target,speed_remaining;
     float pause_remaining[256];
     uint32_t acoustic_revision[128];
@@ -53,10 +65,16 @@ void director_motion_guard(DirectorMotionBlocked guard);
 typedef bool (*DirectorContactFrame)(unsigned from,unsigned to,Point point,Point *mapped);
 void director_contact_frame(DirectorContactFrame frame);
 bool director_camera_overlay(unsigned prop);
+// Which side of an opening can be seen through. Passage closes both sides.
+void director_open_views(void);
 bool director_lethal_contact(unsigned prop);
 void director_tick(float dt);
 void director_camera_tick(float real);
 unsigned director_view_room(void);
+// A level script supplies the picture: always in a cutscene, and for the
+// attached time while the player is still in control.
+bool director_camera_live(void);
+static inline bool director_cut(void){return !director.controls || director_camera_live();}
 void director_pose(unsigned entity,Point *position,Point *forward,Point *up);
 // An attached emitter inherits its nearest physical source mesh.
 bool director_emitter_prop(unsigned entity,unsigned prop);
