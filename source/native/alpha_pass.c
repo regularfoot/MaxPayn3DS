@@ -1,4 +1,5 @@
 #include "alpha_pass.h"
+#include "texture.h"
 #include "world_depth.h"
 #include "campaign_world.h"
 #include <stdlib.h>
@@ -103,8 +104,8 @@ static void draw_queued(void){
                 C3D_TexEnvSrc(C3D_GetTexEnv(0),C3D_Both,d->texture?GPU_TEXTURE0:GPU_CONSTANT,GPU_CONSTANT,GPU_CONSTANT);
             if((!d->texture || style==ALPHA_BEACON || style==ALPHA_SKIN_TINT) &&
                (source_changed || previous->color!=d->color))C3D_TexEnvColor(C3D_GetTexEnv(0),d->color);
-            if(d->texture && (!previous || previous->texture!=d->texture))C3D_TexBind(0,d->texture);
-            if(d->light && (!previous || previous->light!=d->light))C3D_TexBind(1,d->light);
+            if(d->texture && (!previous || previous->texture!=d->texture))native_texture_bind(0,d->texture);
+            if(d->light && (!previous || previous->light!=d->light))native_texture_bind(1,d->light);
             if(!previous || previous->view!=d->view)campaign_stencil(d->view);
             if(!previous || previous->buffer!=d->buffer)C3D_SetBufInfo(d->buffer);
             if(!previous || memcmp(&previous->transform,&d->transform,sizeof d->transform))

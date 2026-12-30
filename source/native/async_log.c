@@ -72,14 +72,18 @@ static void drain(void *arg){
         }
     }
 }
-static int append(void *arg,const char *bytes,int size){
+// funopen counts in size_t since newlib 4, and in int before.
+#ifndef _READ_WRITE_BUFSIZE_TYPE
+#define _READ_WRITE_BUFSIZE_TYPE int
+#endif
+static int append(void *arg,const char *bytes,_READ_WRITE_BUFSIZE_TYPE size){
     Journal *j=arg;
     LightLock_Lock(&j->lock);
     unsigned n=(unsigned)size;if(n>LOG_BYTES-j->count)n=LOG_BYTES-j->count;
     for(unsigned i=0;i<n;i++)j->bytes[(j->first+j->count+i)%LOG_BYTES]=bytes[i];
     j->count+=n;j->dropped+=(unsigned)size-n;
     LightLock_Unlock(&j->lock);LightEvent_Signal(&j->wake);
-    return size;
+    return (int)size;
 }
 static int close_journal(void *arg){
     Journal *j=arg;

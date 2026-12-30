@@ -210,6 +210,8 @@ static void flush(void) {
 }
 void ui_begin_update(void){update_depth++;}
 void ui_end_update(void){if(update_depth && !--update_depth && update_pending)flush();}
+void ui_defer_update(void){if(update_depth)update_depth--;}
+void ui_show_update(void){if(!update_depth && update_pending)flush();}
 static void heading(const char *title) {
     menu_background(1);
     text_px(10,10,20,title,WHITE,310);

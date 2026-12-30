@@ -28,6 +28,14 @@ build/host/test-visual-tracks: tests/test_visual_tracks.c source/native/lighting
 	@mkdir -p build/host
 	$(CC_HOST) $(HOST_FLAGS) tests/test_visual_tracks.c -lm -o $@
 
+build/host/test-mesh-order: tests/test_mesh_order.c source/native/mesh_order.h
+	@mkdir -p build/host
+	$(CC_HOST) $(HOST_FLAGS) tests/test_mesh_order.c -lm -o $@
+
+build/host/test-mesh-split: tests/test_mesh_split.c source/native/mesh_split.h
+	@mkdir -p build/host
+	$(CC_HOST) $(HOST_FLAGS) tests/test_mesh_split.c -lm -o $@
+
 build/host/test-particle-share: tests/test_particle_share.c source/native/particle_share.h
 	@mkdir -p build/host
 	$(CC_HOST) $(HOST_FLAGS) tests/test_particle_share.c -lm -o $@
@@ -64,7 +72,7 @@ build/host/test-save-recovery: tests/test_save_recovery.c source/native/save.c s
 	@mkdir -p build/host
 	$(CC_HOST) $(HOST_FLAGS) $< -o $@
 
-test: build/host/test-native-presentation build/host/test-particle-share build/host/test-world-depth build/host/test-campaign-bounds build/host/test-native-gyro build/host/test-native-scene build/host/test-campaign-ballistics build/host/test-npc-ai build/host/test-native-nav build/host/test-native-voice build/host/test-pose-frame-cache build/host/test-save-recovery build/host/test-visual-tracks
+test: build/host/test-mesh-order build/host/test-mesh-split build/host/test-native-presentation build/host/test-particle-share build/host/test-world-depth build/host/test-campaign-bounds build/host/test-native-gyro build/host/test-native-scene build/host/test-campaign-ballistics build/host/test-npc-ai build/host/test-native-nav build/host/test-native-voice build/host/test-pose-frame-cache build/host/test-save-recovery build/host/test-visual-tracks
 	./build/host/test-visual-tracks
 	./build/host/test-save-recovery
 	./build/host/test-native-presentation
@@ -72,6 +80,8 @@ test: build/host/test-native-presentation build/host/test-particle-share build/h
 	./build/host/test-native-gyro
 	./build/host/test-native-scene
 	./build/host/test-campaign-ballistics
+	./build/host/test-mesh-order
+	./build/host/test-mesh-split
 	./build/host/test-particle-share
 	./build/host/test-world-depth
 	./build/host/test-npc-ai

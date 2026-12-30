@@ -27,6 +27,8 @@ AccessControlInfo:
   EnableL2Cache: true
   IdealProcessor: 0
   AffinityMask: 1
+  # The third core of a New 3DS helps with skinning. Threads name it themselves.
+  CanAccessCore2: true
   # For Application titles makerom adds 0x20. The final priority must be 0x30.
   Priority: 16
   MaxCpu: 0x9E

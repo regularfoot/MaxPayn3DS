@@ -11,6 +11,9 @@ void room_render(const Player *player,const Animation *anim,const Camera *camera
 bool room_campaign(const char *stage,Player *player,bool young);
 void room_motion_range(float travel);
 bool room_campaign_enter(unsigned room);
+// Work for the second core during the next room_render_campaign(), which returns
+// when it is done.
+void room_meanwhile(void (*work)(void));
 void room_render_campaign(const Player *p,const Animation *anim,const Camera *camera,const Effects *fx,
                           const Enemy *cast,unsigned count,bool unarmed,unsigned zoom);
 void room_animation_gallery(void);

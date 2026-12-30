@@ -28,12 +28,19 @@ float scene_overhead_distance(const Triangle *face,const Player *body);
 bool scene_panel_blocks(const Triangle *face,const Player *body,Point target,bool airborne);
 bool scene_wall_overlap(unsigned first,unsigned count,const Player *body,bool airborne);
 bool scene_body_touched(unsigned first,unsigned count);
+// After moving faces and their blocks by hand.
+void scene_moved(void);
 void scene_refit(unsigned first_face,unsigned count);
 bool scene_toggle_crouch(Player *p);
 bool scene_ground(Point feet,Hit *hit);
 bool scene_floor_trace(Point from,float length,Hit *hit);
 bool scene_support_trace(Point from,float length,Hit *hit);
 unsigned scene_floor_patch(const Hit *floor,float radius,Point *vertices,unsigned capacity);
+// Floor and other traces and patches again, for the second core during rendering.
+bool scene_shadow_trace(Point from,float length,Hit *hit);
+unsigned scene_shadow_patch(const Hit *floor,float radius,Point *vertices,unsigned capacity);
+bool scene_glow_trace(Point from,Point direction,float length,Hit *hit);
+unsigned scene_glow_patch(const Hit *hit,float radius,Point *vertices,unsigned capacity,bool wall);
 unsigned scene_wall_patch(const Hit *floor,float radius,Point *vertices,unsigned capacity);
 bool scene_fell_outside(Point feet,Point last_ground);
 typedef struct {float x,z;} HorizontalVelocity;

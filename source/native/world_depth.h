@@ -58,6 +58,16 @@ static inline bool cast_intersect(CastWindow *clip,CastWindow bounds){
     if(bounds.top<clip->top)clip->top=bounds.top;
     return clip->left<=clip->right && clip->bottom<=clip->top;
 }
+// Whether a body can show through what is left of the openings before it.
+// The same three metres as above cover limbs, falls, weapons and shadows.
+static inline bool cast_in_window(const CastWindow *clip,float depth,float side,float height){
+    const float r=3.f;
+    if(depth<=r+.25f)return true;
+    float near=1.f/(depth-r),far=1.f/(depth+r);
+    float left=side-r,right=side+r,bottom=height-r,top=height+r;
+    return left*(left>0?far:near)<=clip->right && right*(right>0?near:far)>=clip->left &&
+           bottom*(bottom>0?far:near)<=clip->top && top*(top>0?near:far)>=clip->bottom;
+}
 
 // The fog table has just 128 intervals. With an 8 cm near plane,
 // perspective depth packs everything beyond about 10 m into one interval.

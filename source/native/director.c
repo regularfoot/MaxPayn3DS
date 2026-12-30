@@ -1262,16 +1262,19 @@ void director_character_contacts(void) {
             unsigned bit=t*prog.character_count+c,actor=prog.characters[c];
             uint8_t *byte=prog.contacts+bit/8,mask=1u<<(bit%8);
             EntityState *npc=director.state+actor;
+            bool same=trigger->room==npc->room;
+            Point p=npc->position;
+            if(!trigger->enabled || !npc->enabled || npc->dead ||
+               (!same && !((prop!=DIRECTOR_NONE || director.def[id].trigger==3) && contact_frame))){
+                *byte&=~mask;continue;
+            }
             // Preserve human interaction distances. A rat or other small actor
             // must not reach a sensor using the shoulders of a standing adult.
             const Combatant *model=director.by_actor?director.by_actor[actor]:NULL;
             float height=model?model->top-model->bottom:0;
             bool small=model && height<1.65f;
-            Point p=npc->position;p.y+=small?model->bottom+height*.5f:.9f;
-            bool same=trigger->room==npc->room;
-            bool inside=trigger->enabled && npc->enabled && !npc->dead &&
-                (same || ((prop!=DIRECTOR_NONE || director.def[id].trigger==3) && contact_frame &&
-                          contact_frame(npc->room,trigger->room,p,&p)));
+            p.y+=small?model->bottom+height*.5f:.9f;
+            bool inside=same || contact_frame(npc->room,trigger->room,p,&p);
             if(inside && small){
                 if(prop!=DIRECTOR_NONE){
                     p.y-=height*.5f;

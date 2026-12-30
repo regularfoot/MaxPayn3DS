@@ -21,6 +21,8 @@ bool combat_launch_attached(const char *name,unsigned owner,unsigned room,Point 
 // Authored object emitters carry roll/pitch as well as their forward direction.
 bool combat_launch_oriented(const char *name,unsigned owner,unsigned room,Point origin,Point forward,Point up);
 bool combat_has_weapon_drops(void);
+// The weapons that anybody can lose on death.
+void combat_visit_drops(void (*visit)(const char *weapon));
 bool combat_drop_on_death(unsigned owner,const char *weapon,Point origin,Point forward);
 bool combat_footstep(const char *effect,unsigned owner,unsigned room,Point feet,Effects *effects);
 void combat_tick(float dt,Effects *effects);

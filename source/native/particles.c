@@ -5,6 +5,8 @@
 #include "campaign_world.h"
 #include "director.h"
 #include "texture.h"
+#include "vertex_pages.h"
+#include "particle_load.h"
 #include "particle_layer.h"
 #include "particle_share.h"
 #include "particle_track.h"
@@ -77,6 +79,7 @@ static bool source_pose(unsigned index,Point *pos,Point *forward,Point *up){
 }
 static Vertex *vertices;
 static C3D_BufInfo binding;
+static VertexPages buffers;
 static Batch batches[LIMIT];
 static unsigned count,blood_effect,police_effect;
 static uint8_t police_curve[256][3];
@@ -87,7 +90,8 @@ _Static_assert(sizeof(Definition)==80,"RPS sprite definition layout");
 
 void particles_close(void) {
     for(unsigned i=0;i<num_pages;i++)C3D_TexDelete(pages+i);
-    if(vertices)linearFree(vertices);
+    if(buffers.data[0])vertex_pages_close(&buffers);
+    else if(vertices)linearFree(vertices);
     free(shape_curves);shape_curves=NULL;
     particle_tracks_close(&tracks);
     free(variants);variants=NULL;
@@ -169,6 +173,7 @@ bool particles_open(void) {
     if(ok){
         vertices=linearAlloc(LIMIT*TRIANGLE_VERTICES*sizeof(*vertices));BufInfo_Init(&binding);
         ok=vertices && BufInfo_Add(&binding,vertices,sizeof(Vertex),3,0x210)>=0;
+        if(ok)vertex_pages_open(&buffers,vertices,&binding,LIMIT*TRIANGLE_VERTICES*sizeof(*vertices),sizeof(Vertex),3,0x210);
     }
     if(!ok){particles_close();return false;}
     num_defs=h.defs;memset(sprites,0,sizeof sprites);memset(particle_sources,0,sizeof particle_sources);
@@ -754,8 +759,12 @@ static unsigned sprite_geometry(Vertex *out,const Sprite *p,Point center,float y
     return used;
 }
 
+static ParticleLoad load={1};
+void particles_gpu_time(bool stereo,float ms){particle_load_update(&load,stereo,ms);}
 void particles_prepare(const Camera *c) {
     count=0;unsigned n=0,used=0;
+    if(!vertices)return;
+    vertices=vertex_pages_flip(&buffers,&binding);
     for(unsigned i=0;i<LIMIT;i++){
         const Sprite *p=sprites+i;if(p->age>=p->life)continue;
         float t=p->age/p->life;
@@ -781,6 +790,11 @@ void particles_prepare(const Camera *c) {
                 float key=t*15;unsigned a=(unsigned)key,b=a<15?a+1:a;
                 const uint8_t *curve=layers?layers[p->layer].shape:shape_curves[p->effect];
                 size=p->size*(curve[a]+(curve[b]-curve[a])*(key-a))/255.f;
+            }
+            float opacity=particle_load_opacity(&load,i,size,depth);
+            if(opacity!=1){
+                unsigned alpha=(unsigned)fminf(255,(tint>>24)*opacity);if(alpha<=3)continue;
+                tint=(tint&0xffffff)|(alpha<<24);
             }
             unsigned kind=defs[p->effect].kind;bool additive=layers?layers[p->layer].additive:(kind==1 || kind==4 || kind==5);
             unsigned added=sprite_geometry(vertices+used,p,o,body.yaw,c,frame,size,(p->flip&SPRITE_CLIPPED)!=0,tint);

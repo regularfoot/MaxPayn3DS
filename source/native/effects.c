@@ -1,6 +1,7 @@
 #include "effects.h"
 #include "alpha_pass.h"
 #include "texture.h"
+#include "vertex_pages.h"
 #include "campaign_file.h"
 #include <string.h>
 #include <stdlib.h>
@@ -19,6 +20,7 @@ static C3D_Tex *decal_tex;
 static C3D_Tex pause_word;static bool pause_ready;
 static Vertex *vertices;
 static C3D_BufInfo binding;
+static VertexPages pages;
 static unsigned count,marks,flash,mask;
 static struct {unsigned room,image;} mark_batches[IMPACT_COUNT];
 static unsigned batch_count;
@@ -47,14 +49,16 @@ bool effects_open(void) {
     vertices=linearAlloc(sizeof(Vertex)*VERTICES);
     if (!vertices) return false;
     BufInfo_Init(&binding);
-    return BufInfo_Add(&binding,vertices,sizeof(Vertex),2,0x10)>=0;
+    if(BufInfo_Add(&binding,vertices,sizeof(Vertex),2,0x10)<0)return false;
+    vertex_pages_open(&pages,vertices,&binding,sizeof(Vertex)*VERTICES,sizeof(Vertex),2,0x10);return true;
 }
 void effects_close(void) {
     if(pause_ready)C3D_TexDelete(&pause_word);
     pause_ready=false;
     for(unsigned i=0;i<texture_count;i++)C3D_TexDelete(decal_tex+i);
     free(decal_tex);free(decals);decals=NULL;decal_tex=NULL;decal_count=texture_count=0;
-    if(vertices)linearFree(vertices);
+    if(pages.data[0])vertex_pages_close(&pages);
+    else if(vertices)linearFree(vertices);
     vertices=NULL; }
 static Point offset(Point c,Point u,float x,Point v,float y) {
     return (Point){c.x+u.x*x+v.x*y,c.y+u.y*x+v.y*y,c.z+u.z*x+v.z*y};
@@ -71,7 +75,7 @@ static void draw(unsigned first,unsigned end,u32 color) {
     C3D_DrawArrays(GPU_TRIANGLES,first,end-first);
 }
 void effects_prepare(const Effects *fx,const Camera *camera,unsigned zoom,bool interact) {
-    count=0;batch_count=0;
+    count=0;batch_count=0;vertices=vertex_pages_flip(&pages,&binding);
     for (unsigned i=0;i<IMPACT_COUNT;i++) {
         const Impact *mark=&fx->marks[i];
         if (mark->life<=0) continue;
@@ -205,7 +209,7 @@ void effects_pause(int uniform){
     effects_overlay(uniform,0x00000080);
     C3D_Mtx screen;Mtx_Identity(&screen);Mtx_RotateZ(&screen,C3D_AngleFromDegrees(90),true);
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,uniform,&screen);
-    C3D_TexBind(0,&pause_word);
+    native_texture_bind(0,&pause_word);
     C3D_TexEnv *env=C3D_GetTexEnv(0);C3D_TexEnvInit(env);
     C3D_TexEnvSrc(env,C3D_Both,GPU_TEXTURE0,GPU_CONSTANT,GPU_CONSTANT);
     C3D_TexEnvFunc(env,C3D_Both,GPU_MODULATE);

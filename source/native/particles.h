@@ -16,6 +16,8 @@ void particles_restore_bindings(void);
 void particles_attach_actor(unsigned owner,unsigned slot);
 unsigned particles_hotspots(unsigned room,Point eye,Point pos[2],float power[2]);
 void particles_tick(float dt);
+// Once per frame: the last GPU time decides how many large sprites are drawn in 3D.
+void particles_gpu_time(bool stereo,float ms);
 void particles_prepare(const Camera *camera);
 void particles_light(unsigned room,Point target,IncidentLight *light);
 void particles_queue(const C3D_Mtx *view);

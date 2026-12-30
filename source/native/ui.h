@@ -22,6 +22,10 @@ bool ui_touch_shortcuts(void);
 bool ui_touch_slow(void);
 void ui_begin_update(void);
 void ui_end_update(void);
+// Ends it without showing the picture. ui_show_update() does that, or the next
+// change of any screen.
+void ui_defer_update(void);
+void ui_show_update(void);
 uint32_t ui_game_keys(uint32_t keys);
 void ui_race_finish(unsigned seconds,unsigned best);
 void ui_run_status(int seconds,int saves);
